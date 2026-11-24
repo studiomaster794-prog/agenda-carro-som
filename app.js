@@ -645,6 +645,8 @@
     const pinWeek = thisWeek || nextWeek;
 
     if (/\bhoje\b/.test(low)) return { dates: [today], label: "hoje" };
+    if (/\banteontem\b/.test(low)) return { dates: [addDays(today, -2)], label: "anteontem" };
+    if (/\bontem\b/.test(low)) return { dates: [addDays(today, -1)], label: "ontem" };
     if (/\bdepois de amanh[aã]\b/.test(low)) return { dates: [addDays(today, 2)] };
     if (/\bamanh[aã]\b/.test(low)) return { dates: [addDays(today, 1)], label: "amanhã" };
     const monthHit = low.match(/\b(\d{1,2})\s+de\s+(janeiro|fevereiro|mar[cç]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\b/);
@@ -653,7 +655,7 @@
       const mo = MONTHS[stripAccents(monthHit[2]).replace("ç", "c")];
       let y = today.getFullYear();
       let d = new Date(y, mo, day);
-      if (d < addDays(today, -1)) d = new Date(y + 1, mo, day);
+      if (d < addDays(today, -60)) d = new Date(y + 1, mo, day);
       return { dates: [d] };
     }
     const iso = low.match(/\b(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?\b/);
@@ -663,7 +665,7 @@
       let y = iso[3] ? Number(iso[3]) : today.getFullYear();
       if (y < 100) y += 2000;
       let d = new Date(y, mo, da);
-      if (!iso[3] && d < addDays(today, -1)) d = new Date(y + 1, mo, da);
+      if (!iso[3] && d < addDays(today, -60)) d = new Date(y + 1, mo, da);
       return { dates: [d] };
     }
 
@@ -774,7 +776,7 @@
     return { dates, weekdays: dates.map(weekday) };
   }
 
-  const NAME_STOP = "segunda|terça|terca|quarta|quinta|sexta|sábado|sabado|domingo|hoje|amanhã|amanha|essa|esta|proxima|próxima|semana|das|às|as|de\\s+segunda|na |no |em |1 hora|uma hora";
+  const NAME_STOP = "segunda|terça|terca|quarta|quinta|sexta|sábado|sabado|domingo|hoje|ontem|anteontem|amanhã|amanha|essa|esta|proxima|próxima|semana|das|às|as|de\\s+segunda|na |no |em |1 hora|uma hora";
   const NAME = `([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ']*(?:\\s+[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ']*){0,3}?)(?=\\s+(?:${NAME_STOP})|$)`;
 
   function parseClient(text, low) {
@@ -799,7 +801,7 @@
   }
 
   function parseClientFromLoose(low) {
-    const stop = new Set(["agenda","agendar","marca","marcar","coloca","colocar","desmarca","desmarcar","cancela","cancelar","exclui","excluir","remove","remover","troca","trocar","muda","mudar","poe","põe","bota","pra","para","as","às","das","de","do","da","na","no","em","uma","um","hora","horas","horario","horário","hoje","amanha","amanhã","segunda","terca","terça","quarta","quinta","sexta","sabado","sábado","feira","total","cada","dia","dias","cliente","carro","som","seiko","h","hs","e","o","a","os","i"]);
+    const stop = new Set(["agenda","agendar","marca","marcar","coloca","colocar","desmarca","desmarcar","cancela","cancelar","exclui","excluir","remove","remover","troca","trocar","muda","mudar","poe","põe","bota","pra","para","as","às","das","de","do","da","na","no","em","uma","um","hora","horas","horario","horário","hoje","ontem","anteontem","amanha","amanhã","segunda","terca","terça","quarta","quinta","sexta","sabado","sábado","feira","total","cada","dia","dias","cliente","carro","som","seiko","h","hs","e","o","a","os","i"]);
     const words = low.split(/[^a-zà-ÿ0-9']+/i).filter(Boolean);
     const names = [];
     for (const w of words) {
@@ -812,7 +814,7 @@
 
   function sanitizeClient(s) {
     if (!s) return null;
-    let t = s.replace(/\b(segunda|terça|terca|quarta|quinta|sexta|sábado|sabado|feira|hoje|amanhã|amanha|cliente|hora|horas)\b/gi, "").trim();
+    let t = s.replace(/\b(segunda|terça|terca|quarta|quinta|sexta|sábado|sabado|feira|hoje|ontem|anteontem|amanhã|amanha|cliente|hora|horas)\b/gi, "").trim();
     t = t.replace(/\s+/g, " ").replace(/^d[oea]\s+/i, "").replace(/\s+d[oea]$/i, "").trim();
     if (t.length < 2) return null;
     return t.replace(/[A-Za-zÀ-ÿ]+/g, (w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
@@ -1177,10 +1179,6 @@
     for (const s of parsed.slots) {
       const day = fromIso(s.data);
       const faixa = `${minutesToHHMM(s.inicioMin)}–${minutesToHHMM(s.inicioMin + s.duracaoMin)}`;
-      if (day < startOfDay(now())) {
-        blocked.push({ s, reason: `${fmtLong(day)} já passou.` });
-        continue;
-      }
       if (!isOpenDay(day)) {
         blocked.push({ s, reason: `${fmtLong(day)} é domingo — carro não roda.` });
         continue;
@@ -2456,7 +2454,7 @@
   function monthBounds() {
     const today = startOfDay(now());
     return {
-      min: new Date(today.getFullYear(), today.getMonth(), 1),
+      min: new Date(today.getFullYear(), today.getMonth() - 2, 1),
       max: new Date(today.getFullYear(), today.getMonth() + 14, 1),
     };
   }
@@ -2464,11 +2462,10 @@
     const y = month.getFullYear();
     const m = month.getMonth();
     const last = new Date(y, m + 1, 0).getDate();
-    const today = startOfDay(now());
     const out = [];
     for (let d = 1; d <= last; d++) {
       const dt = new Date(y, m, d);
-      if (dt < today || !isOpenDay(dt)) continue;
+      if (!isOpenDay(dt)) continue;
       out.push(isoDate(dt));
     }
     return out;
@@ -2547,13 +2544,12 @@
     const m = month.getMonth();
     const firstDow = (new Date(y, m, 1).getDay() + 6) % 7;
     const last = new Date(y, m + 1, 0).getDate();
-    const today = startOfDay(now());
     const cells = [];
     for (let i = 0; i < firstDow; i++) cells.push("<span></span>");
     for (let d = 1; d <= last; d++) {
       const dt = new Date(y, m, d);
       const iso = isoDate(dt);
-      const shut = dt < today || !isOpenDay(dt);
+      const shut = !isOpenDay(dt);
       const on = addState.days.has(iso);
       cells.push(
         `<button type="button" class="pick-day${on ? " is-on" : ""}" data-day="${iso}"${shut ? " disabled" : ""} aria-pressed="${on ? "true" : "false"}">${d}</button>`
@@ -2593,7 +2589,7 @@
     if (title) title.textContent = onDays ? "Quais dias?" : "Qual horário?";
     if (back) back.textContent = onDays ? "Fechar" : "Voltar";
     if (onDays) {
-      if (lead) lead.textContent = `${addState.cliente}. Marca os dias. Domingo fica de fora.`;
+      if (lead) lead.textContent = `${addState.cliente}. Marca os dias — pode ser ontem, se esqueceu. Domingo fica de fora.`;
       if (next) {
         next.textContent = "Próximo";
         next.disabled = addState.days.size === 0;
@@ -2670,7 +2666,7 @@
       if (!days.length) {
         if (err) {
           err.hidden = false;
-          err.textContent = "Esse mês já passou.";
+          err.textContent = "Esse mês não tem dia útil.";
         }
         return;
       }
