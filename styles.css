@@ -1618,6 +1618,12 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   padding-bottom: 16px;
 }
 
+.dash-month-nav { display: flex; align-items: center; gap: 10px; }
+.dash-month-nav[hidden] { display: none; }
+.dash-month-nav button { padding: 4px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--cab); color: var(--ink); cursor: pointer; font-size: 20px; }
+.dash-month-nav button:hover { border-color: #f59e0b; }
+.dash-month-nav span { min-width: 130px; text-align: center; font-size: 13px; color: var(--ink); }
+
 .dash-custom {
   display: flex;
   flex-wrap: wrap;
@@ -1831,6 +1837,9 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 
 .ledger .act { text-align: right; cursor: default; }
 .ledger .act .pay { min-width: 72px; }
+
+.dash-pay-btn { padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--cab); color: var(--ink); cursor: pointer; white-space: nowrap; }
+.dash-pay-btn:hover { border-color: var(--gold); }
 
 .ledger input.mini {
   width: 4.8rem;

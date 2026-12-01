@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=31">
+  <link rel="stylesheet" href="styles.css?v=33">
 </head>
 <body>
   <header class="top">
@@ -128,6 +128,11 @@
           <button type="button" data-range="semana" class="is-on">Esta semana</button>
           <button type="button" data-range="mes">Este mês</button>
           <button type="button" data-range="periodo">Período</button>
+        </div>
+        <div id="dashMonthNav" class="dash-month-nav" hidden>
+          <button type="button" id="dashPrevMonth" aria-label="Mês anterior">‹</button>
+          <span id="dashMonthLabel" aria-live="polite"></span>
+          <button type="button" id="dashNextMonth" aria-label="Próximo mês">›</button>
         </div>
         <div id="dashCustom" class="dash-custom" hidden>
           <label>De <input type="date" id="dashFrom"></label>
@@ -263,7 +268,7 @@
         <label>Valor recebido (R$)
           <input name="valor" inputmode="decimal" autocomplete="off" required>
         </label>
-        <label>Data
+        <label>Data no período selecionado
           <input name="data" type="date" required>
         </label>
       </div>
@@ -320,7 +325,7 @@
     </button>
   </nav>
 
-  <script src="app.js?v=31"></script>
+  <script src="app.js?v=33"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", function () {

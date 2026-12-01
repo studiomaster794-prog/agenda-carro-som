@@ -35,6 +35,7 @@
   let payTarget = null;
   let discTarget = null;
   let dashRange = "semana";
+  let dashMonth = null;
   let histCliente = "";
   let histPago = "todos";
   let pagoEditing = false;
@@ -1306,9 +1307,11 @@
       return { from: isoDate(mon), to: isoDate(sat), label: "Esta semana" };
     }
     if (dashRange === "mes") {
-      const from = new Date(today.getFullYear(), today.getMonth(), 1);
-      const to = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-      return { from: isoDate(from), to: isoDate(to), label: "Este mês" };
+      const month = dashMonth || today;
+      const from = new Date(month.getFullYear(), month.getMonth(), 1);
+      const to = new Date(month.getFullYear(), month.getMonth() + 1, 0);
+      const label = from.toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+      return { from: isoDate(from), to: isoDate(to), label: label.charAt(0).toUpperCase() + label.slice(1) };
     }
     const fromEl = $("dashFrom");
     const toEl = $("dashTo");
@@ -1349,6 +1352,10 @@
 
   function renderDash(list) {
     const { from, to, label } = dashBounds();
+    const monthNav = $("dashMonthNav");
+    if (monthNav) monthNav.hidden = dashRange !== "mes";
+    const monthLabel = $("dashMonthLabel");
+    if (monthLabel && dashRange === "mes") monthLabel.textContent = label;
     const span = $("dashSpan");
     if (span) span.textContent = `${label} · ${fmtIso(from)} – ${fmtIso(to)} · ${money(settings.valorHora)}/h`;
     const hint = $("rateHint");
@@ -1431,7 +1438,7 @@
                 <td class="num" data-label="Hora fica">${esc(horaTxt)}</td>
                 <td class="num" data-label="Desconto">${esc(money(s.desconto))}</td>
                 <td class="num" data-label="Total">${esc(money(s.total))}</td>
-                <td class="num" data-label="Pago"><input class="mini" data-pago inputmode="decimal" value="${esc(moneyInput(s.adiantado))}" placeholder="0" aria-label="Pagamento parcial de ${esc(r.cliente)}"></td>
+                <td class="num" data-label="Pago"><span>${esc(money(s.pago))}</span> <button type="button" class="dash-pay-btn" data-pay aria-label="Registrar pagamentos de ${esc(r.cliente)}">+ Pagamento</button></td>
                 <td class="num${s.credito > 0 ? " is-credit" : ""}" data-label="Pendente">${esc(pendenteTxt)}</td>
               </tr>`;
             })
@@ -1486,17 +1493,11 @@
           });
           descInput.addEventListener("change", () => applyHourDiscount(pack.cliente, descInput.value));
         }
-        const pagoInput = tr.querySelector("[data-pago]");
-        if (pagoInput) {
-          pagoInput.addEventListener("click", (e) => e.stopPropagation());
-          pagoInput.addEventListener("keydown", (e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              pagoInput.blur();
-            }
-          });
-          pagoInput.addEventListener("change", () => applyPartialPayment(pack.cliente, from, to, pagoInput.value));
-        }
+        const payButton = tr.querySelector("[data-pay]");
+        if (payButton) payButton.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openPayDialog(pack.cliente, pack.jobs);
+        });
       });
     }
 
@@ -1681,23 +1682,6 @@
     }
     render();
   }
-  function applyPartialPayment(cliente, from, to, raw) {
-    const valor = parseMoneyInput(raw);
-    const key = clientKey(cliente);
-    payments = payments.filter((p) => !(clientKey(p.cliente) === key && inPeriod(p.data, from, to)));
-    if (valor > 0) {
-      const today = isoDate(startOfDay(now()));
-      payments.push({
-        id: uid(),
-        cliente,
-        data: today >= from && today <= to ? today : from,
-        valor,
-        createdAt: new Date().toISOString(),
-      });
-    }
-    persistPayments();
-    render();
-  }
   function openPayDialog(cliente, jobs) {
     payTarget = { key: clientKey(cliente), cliente };
     const form = $("payForm");
@@ -1755,7 +1739,7 @@
     if (!preview || !form || !payTarget) return;
     const extra = parseMoneyInput(form.valor.value);
     if (!(extra > 0)) {
-      preview.textContent = "O valor entra na data escolhida, dentro do período aberto no dashboard.";
+      preview.textContent = "Escolha uma data dentro do período exibido. Cada lançamento será somado aos pagamentos anteriores.";
       return;
     }
     const saldo = round2((payTarget.total || 0) - (payTarget.pago || 0) - extra);
@@ -2808,6 +2792,7 @@
   document.querySelectorAll("#dashRange button").forEach((b) => {
     b.onclick = () => {
       dashRange = b.dataset.range;
+      if (dashRange === "mes") dashMonth = null;
       document.querySelectorAll("#dashRange button").forEach((x) => x.classList.toggle("is-on", x === b));
       const custom = $("dashCustom");
       if (custom) custom.hidden = dashRange !== "periodo";
@@ -2818,6 +2803,14 @@
       }
       renderDashFromStore();
     };
+  });
+  [["dashPrevMonth", -1], ["dashNextMonth", 1]].forEach(([id, delta]) => {
+    const button = $(id);
+    if (button) button.addEventListener("click", () => {
+      const month = dashMonth || startOfDay(now());
+      dashMonth = new Date(month.getFullYear(), month.getMonth() + delta, 1);
+      renderDashFromStore();
+    });
   });
   ["dashFrom", "dashTo"].forEach((id) => {
     const el = $(id);
