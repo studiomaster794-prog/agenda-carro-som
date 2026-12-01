@@ -1438,8 +1438,8 @@
                 <td class="num" data-label="Hora fica">${esc(horaTxt)}</td>
                 <td class="num" data-label="Desconto">${esc(money(s.desconto))}</td>
                 <td class="num" data-label="Total">${esc(money(s.total))}</td>
-                <td class="num" data-label="Pago"><span>${esc(money(s.pago))}</span> <button type="button" class="dash-pay-btn" data-pay aria-label="Registrar pagamentos de ${esc(r.cliente)}">+ Pagamento</button></td>
-                <td class="num${s.credito > 0 ? " is-credit" : ""}" data-label="Pendente">${esc(pendenteTxt)}</td>
+                <td class="num" data-label="Pago"><span${s.pago > 0 ? ' class="is-paid"' : ""}>${esc(money(s.pago))}</span> <button type="button" class="dash-pay-btn" data-pay aria-label="Registrar pagamentos de ${esc(r.cliente)}">+ Pagamento</button></td>
+                <td class="num" data-label="Pendente"><span class="${s.credito > 0 ? "is-credit" : s.pendente > 0 ? "is-open" : s.total > 0 ? "is-settled" : ""}">${esc(pendenteTxt)}</span></td>
               </tr>`;
             })
             .join("")

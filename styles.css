@@ -1913,6 +1913,16 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   font-weight: 600;
 }
 
+.ledger .is-paid, .ledger .is-settled {
+  color: #34d399;
+  font-weight: 700;
+}
+
+.ledger .is-open {
+  color: #fb7185;
+  font-weight: 700;
+}
+
 .pay-list {
   list-style: none;
   margin: 12px 0 0;
