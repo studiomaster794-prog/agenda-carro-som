@@ -2622,6 +2622,28 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   #dashClients td:first-child::before, #dashHist td:first-child::before,
   #dashClients td.empty::before, #dashHist td.empty::before { content: none; }
 
+  #dashClients td[data-label="Pago"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 6px;
+    row-gap: 6px;
+    white-space: normal;
+  }
+
+  #dashClients td[data-label="Pago"] > span {
+    justify-self: end;
+    white-space: nowrap;
+  }
+
+  #dashClients td[data-label="Pago"] .dash-pay-btn {
+    grid-column: 1 / -1;
+    justify-self: end;
+    max-width: 100%;
+    white-space: nowrap;
+    font-size: 11px;
+    padding: 5px 7px;
+  }
+
   #dashHist td {
     font-size: 11.5px;
     gap: 6px;
