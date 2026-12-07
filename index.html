@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=36">
+  <link rel="stylesheet" href="styles.css?v=37">
 </head>
 <body>
   <header class="top">
@@ -395,6 +395,11 @@
     </form>
   </dialog>
 
+  <div id="undoBar" class="undo-bar" role="alert" hidden>
+    <span id="undoText" class="undo-text"></span>
+    <button type="button" id="undoBtn" class="undo-btn">Desfazer</button>
+  </div>
+
   <dialog id="confirmDlg" class="dlg confirm-dlg" closedby="closerequest" aria-labelledby="confirmTitle">
     <form method="dialog">
       <h3 id="confirmTitle">Tem certeza que deseja apagar?</h3>
@@ -404,6 +409,18 @@
         <button type="submit" value="cancel" class="ghost" autofocus>Cancelar</button>
         <button type="submit" value="confirm" class="danger" id="confirmOkBtn">Sim, apagar</button>
       </menu>
+    </form>
+  </dialog>
+
+  <dialog id="seriesScopeDlg" class="dlg series-scope-dlg" closedby="closerequest" aria-labelledby="seriesScopeTitle">
+    <form method="dialog">
+      <h3 id="seriesScopeTitle">Só este dia ou todos?</h3>
+      <p id="seriesScopeMsg" class="confirm-msg"></p>
+      <div class="series-scope-actions">
+        <button type="submit" value="one" class="ghost series-choice-btn" id="seriesOnlyOneBtn">Só este dia</button>
+        <button type="submit" value="all" class="ok series-choice-btn" id="seriesAllBtn">Todos os dias da série</button>
+        <button type="submit" value="cancel" class="ghost series-cancel-btn">Voltar</button>
+      </div>
     </form>
   </dialog>
 
@@ -426,7 +443,7 @@
     </button>
   </nav>
 
-  <script src="app.js?v=34"></script>
+  <script src="app.js?v=35"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", function () {

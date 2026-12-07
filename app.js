@@ -417,16 +417,25 @@
       }).catch((e) => console.warn("Supabase put:", e));
       return item;
     },
-    async del(id) {
+    async del(id, opts = {}) {
+      if (opts && opts.strict) {
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/agendamentos?id=eq.${id}`, {
+          method: "DELETE",
+          headers: SUPABASE_HEADERS,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      }
       await new Promise((resolve, reject) => {
         const r = this.tx("readwrite").delete(id);
         r.onsuccess = () => resolve();
         r.onerror = () => reject(r.error);
       });
-      fetch(`${SUPABASE_URL}/rest/v1/agendamentos?id=eq.${id}`, {
-        method: "DELETE",
-        headers: SUPABASE_HEADERS,
-      }).catch((e) => console.warn("Supabase del:", e));
+      if (!opts || !opts.strict) {
+        fetch(`${SUPABASE_URL}/rest/v1/agendamentos?id=eq.${id}`, {
+          method: "DELETE",
+          headers: SUPABASE_HEADERS,
+        }).catch((e) => console.warn("Supabase del:", e));
+      }
     },
     async importAll(items, syncToCloud = false) {
       const existing = await this.all();
@@ -2504,9 +2513,64 @@
     refreshEditTotal();
     editErr.hidden = true;
     serieHint.hidden = !item.serieId;
-    serieHint.textContent = item.serieId ? "Este horário faz parte de uma série (ex.: seg/qua/sex). A edição vale só neste dia." : "";
+    serieHint.textContent = item.serieId ? "Este horário faz parte de uma série. Ao salvar, cancelar ou excluir, você poderá escolher só este dia ou todos os dias da série." : "";
     $("editTitle").textContent = item.cliente;
     dlg.showModal();
+  }
+
+  function fmtDiaCurto(iso) {
+    const dt = fromIso(iso);
+    const dows = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
+    return `${dows[dt.getDay()]} ${pad(dt.getDate())}/${pad(dt.getMonth() + 1)}`;
+  }
+
+  function formatSeriesPrompt(items, editingItem, verb) {
+    const shortDows = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+    const dowOrder = [1, 2, 3, 4, 5, 6, 0];
+    const presentDows = new Set(items.map((x) => fromIso(x.data).getDay()));
+    const dowTxt = dowOrder.filter((d) => presentDows.has(d)).map((d) => shortDows[d]).join("/");
+    const months = [];
+    const sorted = [...items].sort((a, b) => a.data.localeCompare(b.data));
+    for (const x of sorted) {
+      const mName = fromIso(x.data).toLocaleDateString("pt-BR", { month: "long" });
+      if (!months.includes(mName)) months.push(mName);
+    }
+    const monthTxt = months.length === 1
+      ? `em ${months[0]}`
+      : `em ${months.slice(0, -1).join(", ")} e ${months[months.length - 1]}`;
+    const count = items.length;
+    const diaAtual = fmtDiaCurto(editingItem.data);
+    return `${editingItem.cliente} — série ${dowTxt}, ${count} horários ${monthTxt}. ${verb} só ${diaAtual} ou todos os ${count}?`;
+  }
+
+  function chooseSeriesScope({ title, msg, allVariant = "ok", oneLabel = "Só este dia", allLabel = "Todos os dias da série" }) {
+    return new Promise((resolve) => {
+      const box = $("seriesScopeDlg");
+      if (!box) {
+        resolve(window.confirm(msg) ? "all" : "one");
+        return;
+      }
+      const titleEl = $("seriesScopeTitle");
+      const msgEl = $("seriesScopeMsg");
+      const oneBtn = $("seriesOnlyOneBtn");
+      const allBtn = $("seriesAllBtn");
+      if (titleEl) titleEl.textContent = title || "Só este dia ou todos?";
+      if (msgEl) msgEl.textContent = msg || "";
+      if (oneBtn) oneBtn.textContent = oneLabel;
+      if (allBtn) {
+        allBtn.textContent = allLabel;
+        allBtn.classList.remove("ok", "warn", "danger");
+        allBtn.classList.add(allVariant);
+      }
+      const onClose = () => {
+        const val = box.returnValue || "cancel";
+        box.returnValue = "";
+        box.removeEventListener("close", onClose);
+        resolve(val === "one" || val === "all" ? val : "cancel");
+      };
+      box.addEventListener("close", onClose);
+      box.showModal();
+    });
   }
 
   function quickBook(iso, t) {
@@ -2524,62 +2588,251 @@
       dlg.close();
       return;
     }
-    if (v === "excluir") {
-      await store.del(editing.id);
+    editErr.hidden = true;
+    try {
+      const list = await store.all();
+
+      if (v === "excluir") {
+        const allSeries = editing.serieId
+          ? list.filter((x) => x.serieId === editing.serieId)
+          : [editing];
+        let scope = "one";
+        if (editing.serieId && allSeries.length > 1) {
+          scope = await chooseSeriesScope({
+            title: "Excluir só este dia ou todos?",
+            msg: formatSeriesPrompt(allSeries, editing, "Excluir"),
+            allVariant: "danger",
+          });
+          if (scope === "cancel") {
+            if (!dlg.open) dlg.showModal();
+            return;
+          }
+        }
+        if (scope === "all") {
+          const snapshots = allSeries.map((x) => ({ ...x }));
+          const paidCount = snapshots.filter((x) => x.pago).length;
+          const warn = paidCount > 0
+            ? `Atenção: ${paidCount} ${paidCount === 1 ? "dia desta série já está pago" : "dias desta série já estão pagos"}. Excluir tira eles da agenda, mas não apaga o dinheiro que já entrou — confira no Dashboard antes.`
+            : "";
+          const confirmed = await confirmAction({
+            title: "Excluir toda a série?",
+            msg: `Vai excluir ${snapshots.length} horários de ${editing.cliente}. Tem certeza?`,
+            warn,
+            okLabel: "Sim, excluir todos",
+          });
+          if (!confirmed) {
+            if (!dlg.open) dlg.showModal();
+            return;
+          }
+          const clienteNome = editing.cliente;
+          for (const item of snapshots) {
+            await store.del(item.id, { strict: true });
+          }
+          editing = null;
+          dlg.close();
+          render();
+          say("ok", `Excluí os ${snapshots.length} horários da série de ${esc(clienteNome)}.`);
+          showUndo(`Excluí ${snapshots.length} horários de ${clienteNome}.`, async () => {
+            for (const item of snapshots) {
+              await store.put(item, { strict: true });
+            }
+            render();
+            say("ok", `Desfiz: voltei os ${snapshots.length} horários de ${esc(clienteNome)}.`);
+          });
+          return;
+        }
+        const snapshot = { ...editing };
+        const confirmed = await confirmAction({
+          title: "Tem certeza que deseja apagar?",
+          msg: describeAppt(snapshot),
+          warn: apptWarn(snapshot, "apagar"),
+          okLabel: "Sim, apagar",
+        });
+        if (!confirmed) {
+          if (!dlg.open) dlg.showModal();
+          return;
+        }
+        await store.del(snapshot.id, { strict: true });
+        editing = null;
+        dlg.close();
+        render();
+        say("ok", `Excluí o horário de ${esc(snapshot.cliente)}.`);
+        showUndo(`Excluí o horário de ${snapshot.cliente}.`, async () => {
+          await store.put(snapshot);
+          render();
+          say("ok", `Desfiz: voltei o horário de ${esc(snapshot.cliente)}.`);
+        });
+        return;
+      }
+
+      if (v === "cancelar") {
+        const activeSeries = editing.serieId
+          ? list.filter((x) => x.serieId === editing.serieId && x.status === "ativo")
+          : [editing];
+        let scope = "one";
+        if (editing.serieId && activeSeries.length > 1) {
+          scope = await chooseSeriesScope({
+            title: "Cancelar só este dia ou todos?",
+            msg: formatSeriesPrompt(activeSeries, editing, "Cancelar"),
+            allVariant: "warn",
+          });
+          if (scope === "cancel") {
+            if (!dlg.open) dlg.showModal();
+            return;
+          }
+        }
+        if (scope === "all") {
+          const snapshots = activeSeries.map((x) => ({ ...x }));
+          const paidCount = snapshots.filter((x) => x.pago).length;
+          const warn = paidCount > 0
+            ? `Atenção: ${paidCount} ${paidCount === 1 ? "dia desta série já está pago" : "dias desta série já estão pagos"}. Cancelar tira eles da agenda, mas não apaga o dinheiro que já entrou — confira no Dashboard antes.`
+            : "";
+          const confirmed = await confirmAction({
+            title: "Cancelar toda a série?",
+            msg: `Vai cancelar ${snapshots.length} horários de ${editing.cliente}. Tem certeza?`,
+            warn,
+            okLabel: "Sim, cancelar todos",
+          });
+          if (!confirmed) {
+            if (!dlg.open) dlg.showModal();
+            return;
+          }
+          const clienteNome = editing.cliente;
+          const nowIso = new Date().toISOString();
+          for (const item of snapshots) {
+            await store.put({ ...item, status: "cancelado", updatedAt: nowIso }, { strict: true });
+          }
+          dlg.close();
+          render();
+          say("ok", `Cancelei os ${snapshots.length} horários da série de ${esc(clienteNome)}.`);
+          showUndo(`Cancelei ${snapshots.length} horários de ${clienteNome}.`, async () => {
+            const undoIso = new Date().toISOString();
+            for (const item of snapshots) {
+              await store.put({ ...item, status: "ativo", updatedAt: undoIso }, { strict: true });
+            }
+            render();
+            say("ok", `Desfiz: voltei os ${snapshots.length} horários de ${esc(clienteNome)} para ativo.`);
+          });
+          return;
+        }
+        const snapshot = { ...editing };
+        const confirmed = await confirmAction({
+          title: "Tem certeza que deseja cancelar?",
+          msg: describeAppt(snapshot),
+          warn: apptWarn(snapshot, "cancelar"),
+          okLabel: "Sim, cancelar",
+        });
+        if (!confirmed) {
+          if (!dlg.open) dlg.showModal();
+          return;
+        }
+        const target = editing;
+        target.status = "cancelado";
+        target.updatedAt = new Date().toISOString();
+        await store.put(target, { strict: true });
+        dlg.close();
+        render();
+        say("ok", `Cancelei ${esc(target.cliente)}.`);
+        showUndo(`Cancelei o horário de ${target.cliente}.`, async () => {
+          target.status = "ativo";
+          target.updatedAt = new Date().toISOString();
+          await store.put(target);
+          render();
+          say("ok", `Desfiz: voltei o horário de ${esc(target.cliente)} para ativo.`);
+        });
+        return;
+      }
+
+      const [hh, mm] = editForm.inicio.value.split(":").map(Number);
+      const inicioMin = hh * 60 + mm;
+      const duracaoMin = Number(editForm.duracaoMin.value);
+      const data = editForm.data.value;
+      const day = fromIso(data);
+      if (!inWindows(inicioMin, inicioMin + duracaoMin)) {
+        editErr.hidden = false;
+        editErr.textContent = "Fora da janela 8:30–11:30 / 14:00–18:00.";
+        return;
+      }
+
+      const cliente = editForm.cliente.value.trim();
+      const servico = editForm.servico.value.trim() || "Carro de som";
+      const desconto = parseMoneyInput(editForm.desconto.value);
+      const descontoHora = parseMoneyInput(editForm.descontoHora ? editForm.descontoHora.value : 0);
+
+      const activeSeries = editing.serieId
+        ? list.filter((x) => x.serieId === editing.serieId && x.status === "ativo").sort((a, b) => a.data.localeCompare(b.data))
+        : [editing];
+      let scope = "one";
+      if (editing.serieId && activeSeries.length > 1) {
+        scope = await chooseSeriesScope({
+          title: "Mudar só este dia ou todos?",
+          msg: formatSeriesPrompt(activeSeries, editing, "Mudar"),
+          allVariant: "ok",
+        });
+        if (scope === "cancel") {
+          if (!dlg.open) dlg.showModal();
+          return;
+        }
+      }
+
+      if (scope === "all") {
+        for (const item of activeSeries) {
+          const clash = conflicts(list, { data: item.data, inicioMin, duracaoMin, ignoreId: item.id });
+          if (clash.length) {
+            editErr.hidden = false;
+            editErr.textContent = `Não dá: ${fmtDiaCurto(item.data)} já tem ${clash[0].cliente} às ${minutesToHHMM(clash[0].inicioMin)}.`;
+            return;
+          }
+        }
+        const nowIso = new Date().toISOString();
+        for (const item of activeSeries) {
+          await store.put({
+            ...item,
+            cliente,
+            servico,
+            inicioMin,
+            duracaoMin,
+            descontoHora,
+            updatedAt: nowIso,
+          }, { strict: true });
+        }
+        dlg.close();
+        render();
+        say("ok", `Atualizei os ${activeSeries.length} horários da série de ${esc(cliente)}.`);
+        return;
+      }
+
+      if (!isOpenDay(day)) {
+        editErr.hidden = false;
+        editErr.textContent = "Domingo o carro não roda.";
+        return;
+      }
+      const clash = conflicts(list, { data, inicioMin, duracaoMin, ignoreId: editing.id });
+      if (clash.length) {
+        editErr.hidden = false;
+        editErr.textContent = `Choque com ${clash[0].cliente} às ${minutesToHHMM(clash[0].inicioMin)}.`;
+        return;
+      }
+      Object.assign(editing, {
+        cliente,
+        servico,
+        data,
+        inicioMin,
+        duracaoMin,
+        observacoes: editForm.observacoes.value.trim(),
+        desconto,
+        descontoHora,
+        pago: pagoEditing,
+        updatedAt: new Date().toISOString(),
+      });
+      await store.put(editing, { strict: true });
       dlg.close();
       render();
-      say("ok", `Excluí o horário de ${esc(editing.cliente)}.`);
-      return;
-    }
-    if (v === "cancelar") {
-      editing.status = "cancelado";
-      editing.updatedAt = new Date().toISOString();
-      await store.put(editing);
-      dlg.close();
-      render();
-      say("ok", `Cancelei ${esc(editing.cliente)}.`);
-      return;
-    }
-    const list = await store.all();
-    const [hh, mm] = editForm.inicio.value.split(":").map(Number);
-    const inicioMin = hh * 60 + mm;
-    const duracaoMin = Number(editForm.duracaoMin.value);
-    const data = editForm.data.value;
-    const day = fromIso(data);
-    if (!isOpenDay(day)) {
+      say("ok", `Salvei ${esc(editing.cliente)}.`);
+    } catch (err) {
       editErr.hidden = false;
-      editErr.textContent = "Domingo o carro não roda.";
-      return;
+      editErr.textContent = "Não salvou, tente de novo.";
     }
-    if (!inWindows(inicioMin, inicioMin + duracaoMin)) {
-      editErr.hidden = false;
-      editErr.textContent = "Fora da janela 8:30–11:30 / 14:00–18:00.";
-      return;
-    }
-    const clash = conflicts(list, { data, inicioMin, duracaoMin, ignoreId: editing.id });
-    if (clash.length) {
-      editErr.hidden = false;
-      editErr.textContent = `Choque com ${clash[0].cliente} às ${minutesToHHMM(clash[0].inicioMin)}.`;
-      return;
-    }
-    const desconto = parseMoneyInput(editForm.desconto.value);
-    const descontoHora = parseMoneyInput(editForm.descontoHora ? editForm.descontoHora.value : 0);
-    Object.assign(editing, {
-      cliente: editForm.cliente.value.trim(),
-      servico: editForm.servico.value.trim() || "Carro de som",
-      data,
-      inicioMin,
-      duracaoMin,
-      observacoes: editForm.observacoes.value.trim(),
-      desconto,
-      descontoHora,
-      pago: pagoEditing,
-      updatedAt: new Date().toISOString(),
-    });
-    await store.put(editing);
-    dlg.close();
-    render();
-    say("ok", `Salvei ${esc(editing.cliente)}.`);
   });
 
   function startOptions() {
@@ -3157,6 +3410,57 @@
       box.addEventListener("close", onClose);
       box.showModal();
     });
+  }
+
+  function describeAppt(item) {
+    const d = fromIso(item.data);
+    const dia = WEEKDAYS[d.getDay()];
+    const ddmm = `${item.data.slice(8, 10)}/${item.data.slice(5, 7)}`;
+    const ini = minutesToHHMM(item.inicioMin);
+    const fim = minutesToHHMM(item.inicioMin + item.duracaoMin);
+    const total = figures(withFinance(item)).total;
+    return `${item.cliente} — ${dia} ${ddmm}, ${ini}–${fim}, ${fmtHours(item.duracaoMin)}, ${money(total)}`;
+  }
+
+  function apptWarn(item, verb) {
+    const warns = [];
+    if (item.serieId) {
+      warns.push(
+        `Este horário faz parte de uma série (ex.: seg/qua/sex). Vai ${verb} SÓ este dia. Os outros dias continuam.`
+      );
+    }
+    if (item.pago === true) {
+      warns.push(
+        `Atenção: este horário está marcado como pago. ${verb === "cancelar" ? "Cancelar" : "Apagar"} tira ele da agenda, mas não apaga o dinheiro que já entrou — confira no Dashboard antes.`
+      );
+    }
+    return warns.join(" ");
+  }
+
+  let undoTimer = null;
+  function showUndo(text, onUndo) {
+    const bar = $("undoBar");
+    const txt = $("undoText");
+    const btn = $("undoBtn");
+    if (!bar || !txt || !btn) return;
+    if (undoTimer) {
+      clearTimeout(undoTimer);
+      undoTimer = null;
+    }
+    txt.textContent = text;
+    btn.onclick = () => {
+      if (undoTimer) {
+        clearTimeout(undoTimer);
+        undoTimer = null;
+      }
+      bar.hidden = true;
+      onUndo();
+    };
+    bar.hidden = false;
+    undoTimer = setTimeout(() => {
+      undoTimer = null;
+      bar.hidden = true;
+    }, 10000);
   }
 
   const clientSearchEl = $("clientSearch");
