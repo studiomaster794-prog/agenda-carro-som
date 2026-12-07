@@ -251,16 +251,24 @@
             updatedAt: normalized.updatedAt,
           }
         : normalized;
-      const res = await fetch(url, {
-        method,
-        headers: { ...SUPABASE_HEADERS, Prefer: "return=representation" },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        const txt = await res.text().catch(() => "");
-        if (txt.includes("duplicate") || res.status === 409) {
-          throw new Error("Já existe um cliente com esse nome.");
+      let res;
+      try {
+        res = await cloudSend("cli:" + normalized.id, () => fetch(url, {
+          method,
+          headers: { ...SUPABASE_HEADERS, Prefer: "return=representation" },
+          body: JSON.stringify(payload),
+        }), true, () => clientsStore.save(data, isUpdate).catch(() => {}));
+      } catch (e) {
+        const r = e && e.res;
+        if (r) {
+          const txt = await r.text().catch(() => "");
+          if (txt.includes("duplicate") || r.status === 409) {
+            throw new Error("Já existe um cliente com esse nome.");
+          }
         }
+        throw new Error("Não foi possível salvar o cliente na nuvem.");
+      }
+      if (!res || !res.ok) {
         throw new Error("Não foi possível salvar o cliente na nuvem.");
       }
       const savedRows = await res.json().catch(() => []);
@@ -272,15 +280,174 @@
       return saved;
     },
     async remove(id) {
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/clientes?id=eq.${encodeURIComponent(id)}`, {
-        method: "DELETE",
-        headers: SUPABASE_HEADERS,
-      });
-      if (!res.ok) throw new Error("Não foi possível excluir o cliente na nuvem.");
+      let res;
+      try {
+        res = await cloudSend("cli-del:" + id, () => fetch(`${SUPABASE_URL}/rest/v1/clientes?id=eq.${encodeURIComponent(id)}`, {
+          method: "DELETE",
+          headers: SUPABASE_HEADERS,
+        }), true, () => clientsStore.remove(id).catch(() => {}));
+      } catch (e) {
+        throw new Error("Não foi possível excluir o cliente na nuvem.");
+      }
+      if (!res || !res.ok) throw new Error("Não foi possível excluir o cliente na nuvem.");
       clients = clients.filter((c) => c.id !== id);
       persistClientsLocal();
     },
   };
+
+  const DIEGO_RATE = 10;
+  const DIEGO_START_DATE = "2026-12-07";
+  const DIEGO_LOCAL_KEY = "agenda-carro-som-acertos-diego";
+  let diegoPaying = false;
+
+  function normalizeDiegoSettlement(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const ids = Array.isArray(raw.agendamentoIds)
+      ? raw.agendamentoIds.map((x) => String(x)).filter(Boolean)
+      : [];
+    const horas = round2(Number(raw.horas) || 0);
+    const valor_hora = round2(Number(raw.valor_hora) || DIEGO_RATE);
+    const valor_total = round2(Number(raw.valor_total) || round2(horas * valor_hora));
+    return {
+      id: String(raw.id || uid()),
+      createdAt: raw.createdAt || new Date().toISOString(),
+      horas,
+      valor_hora,
+      valor_total,
+      agendamentoIds: ids,
+      pagoEm: String(raw.pagoEm || isoDate(startOfDay(now()))).slice(0, 10),
+    };
+  }
+  function loadDiegoLocal() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(DIEGO_LOCAL_KEY) || "[]");
+      if (!Array.isArray(raw)) return [];
+      return raw.map(normalizeDiegoSettlement).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+  let diegoSettlements = loadDiegoLocal();
+  function persistDiegoLocal() {
+    try {
+      localStorage.setItem(DIEGO_LOCAL_KEY, JSON.stringify(diegoSettlements));
+    } catch { /* ignore */ }
+  }
+  const diegoStore = {
+    async pull() {
+      try {
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/acertos_diego?select=*&order=createdAt.desc`, {
+          headers: SUPABASE_HEADERS,
+          cache: "no-store",
+        });
+        if (!res.ok) return false;
+        const rows = await res.json();
+        if (!Array.isArray(rows)) return false;
+        diegoSettlements = rows.map(normalizeDiegoSettlement).filter(Boolean);
+        persistDiegoLocal();
+        return true;
+      } catch (e) {
+        console.warn("Supabase pull acertos_diego:", e);
+        return false;
+      }
+    },
+    async create(data) {
+      const payload = normalizeDiegoSettlement({
+        ...data,
+        id: data.id || uid(),
+        createdAt: data.createdAt || new Date().toISOString(),
+      });
+      if (!payload || !payload.agendamentoIds.length) {
+        throw new Error("Nada pendente para acertar.");
+      }
+      const res = await cloudSend("diego:" + payload.id, () => fetch(`${SUPABASE_URL}/rest/v1/acertos_diego`, {
+        method: "POST",
+        headers: { ...SUPABASE_HEADERS, Prefer: "return=representation" },
+        body: JSON.stringify(payload),
+      }), true);
+      if (!res || !res.ok) {
+        throw new Error("Não salvou o acerto, tente de novo.");
+      }
+      const savedRows = await res.json().catch(() => []);
+      const saved = normalizeDiegoSettlement(Array.isArray(savedRows) && savedRows[0] ? savedRows[0] : payload) || payload;
+      diegoSettlements = [saved, ...diegoSettlements.filter((x) => x.id !== saved.id)];
+      persistDiegoLocal();
+      return saved;
+    },
+  };
+  function fmtHoursNum(h) {
+    const val = round2(Number(h) || 0);
+    return String(val).replace(".", ",") + "h";
+  }
+  function currentWeekSaturdayIso() {
+    const mon = mondayOf(startOfDay(now()));
+    return isoDate(addDays(mon, 5));
+  }
+  function formatWeekRangeLabel(monIso) {
+    const mon = fromIso(monIso);
+    const sat = addDays(mon, 5);
+    const d1 = pad(mon.getDate());
+    const m1 = pad(mon.getMonth() + 1);
+    const d2 = pad(sat.getDate());
+    const m2 = pad(sat.getMonth() + 1);
+    return mon.getMonth() === sat.getMonth()
+      ? `Semana ${d1} a ${d2}/${m2}`
+      : `Semana ${d1}/${m1} a ${d2}/${m2}`;
+  }
+  function computeDiegoState(list, settlements = diegoSettlements, opts = {}) {
+    const startDate = opts.startDate || DIEGO_START_DATE;
+    const endDate = opts.endDate || currentWeekSaturdayIso();
+    const paidIds = new Set();
+    for (const s of settlements || []) {
+      if (!s || !Array.isArray(s.agendamentoIds)) continue;
+      for (const id of s.agendamentoIds) paidIds.add(String(id));
+    }
+    const pendingItems = (list || [])
+      .filter((x) => x && x.status === "ativo" && x.id !== STATE_ID)
+      .filter((x) => x.data >= startDate && x.data <= endDate)
+      .filter((x) => !paidIds.has(String(x.id)))
+      .sort((a, b) => a.data.localeCompare(b.data) || a.inicioMin - b.inicioMin);
+
+    const byWeek = new Map();
+    let totalMin = 0;
+    for (const item of pendingItems) {
+      const mins = Number(item.duracaoMin) || 0;
+      totalMin += mins;
+      const monIso = isoDate(mondayOf(fromIso(item.data)));
+      if (!byWeek.has(monIso)) {
+        byWeek.set(monIso, {
+          monIso,
+          label: formatWeekRangeLabel(monIso),
+          min: 0,
+          horas: 0,
+          reais: 0,
+          items: [],
+        });
+      }
+      const wk = byWeek.get(monIso);
+      wk.min += mins;
+      wk.items.push(item);
+    }
+    const weeks = [...byWeek.values()]
+      .sort((a, b) => a.monIso.localeCompare(b.monIso))
+      .map((wk) => {
+        const horas = round2(wk.min / 60);
+        return { ...wk, horas, reais: round2(horas * DIEGO_RATE) };
+      });
+    const totalHours = round2(totalMin / 60);
+    const totalReais = round2(totalHours * DIEGO_RATE);
+    const agendamentoIds = pendingItems.map((x) => String(x.id));
+    return {
+      pendingItems,
+      weeks,
+      totalMin,
+      totalHours,
+      totalReais,
+      agendamentoIds,
+      startDate,
+      endDate,
+    };
+  }
   function loadDiscounts() {
     try {
       const raw = JSON.parse(localStorage.getItem(DISC_KEY) || "[]");
@@ -360,6 +527,66 @@
   const FINANCE_STAMP = "seiko-carro-som-finance-stamp";
   const SYNC_MARK = "seiko-carro-som-cloud-mark";
 
+  // Sinal de "salvo na nuvem": verde só depois que o Supabase confirma.
+  let syncState = "saving";
+  let syncPending = 0;
+  const syncRetry = new Map();
+  function setSync(state) {
+    syncState = state;
+    const el = $("syncState");
+    if (!el) return;
+    el.dataset.state = state;
+    if (state === "saving") el.textContent = "Salvando...";
+    else if (state === "saved") el.textContent = "Salvo ✓ " + syncClock();
+    else el.textContent = "Sem internet — não salvou";
+  }
+  function syncClock() {
+    const d = now();
+    return pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+  function syncOk() {
+    syncPending = Math.max(0, syncPending - 1);
+    if (syncPending === 0 && syncRetry.size === 0) setSync("saved");
+  }
+  function cloudSend(key, fetchThunk, strict, retryThunk) {
+    syncPending++;
+    setSync("saving");
+    return fetchThunk().then((res) => {
+      if (!res || !res.ok) {
+        const err = new Error("HTTP " + ((res && res.status) || "?"));
+        err.res = res;
+        throw err;
+      }
+      syncOk();
+      return res;
+    }).catch((err) => {
+      syncPending = Math.max(0, syncPending - 1);
+      const status = (err && err.res && err.res.status) || 0;
+      if (key && !(status >= 400 && status < 500)) syncRetry.set(key, retryThunk || fetchThunk);
+      setSync("error");
+      if (strict) throw err;
+    });
+  }
+  async function flushSync() {
+    if (syncPending > 0) return;
+    if (!navigator.onLine) {
+      if (syncState === "error" || syncRetry.size > 0) setSync("error");
+      return;
+    }
+    if (syncRetry.size === 0) {
+      if (syncState === "error") {
+        cloudSend(null, () => fetch(`${SUPABASE_URL}/rest/v1/agendamentos?select=id&limit=1`, {
+          headers: SUPABASE_HEADERS,
+          cache: "no-store",
+        }), false);
+      }
+      return;
+    }
+    const jobs = [...syncRetry.entries()];
+    syncRetry.clear();
+    for (const [key, thunk] of jobs) await cloudSend(key, thunk, false);
+  }
+
   const store = {
     open() {
       return new Promise((resolve, reject) => {
@@ -399,31 +626,29 @@
         await this.del(item.id);
         return item;
       }
+      const putThunk = () => fetch(`${SUPABASE_URL}/rest/v1/agendamentos`, {
+        method: "POST",
+        headers: { ...SUPABASE_HEADERS, "Prefer": "resolution=merge-duplicates" },
+        body: JSON.stringify(item),
+      });
       if (opts && opts.strict) {
-        const res = await fetch(`${SUPABASE_URL}/rest/v1/agendamentos`, {
-          method: "POST",
-          headers: { ...SUPABASE_HEADERS, "Prefer": "resolution=merge-duplicates" },
-          body: JSON.stringify(item),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const self = this;
+        await cloudSend("put:" + item.id, putThunk, true, () => self.put(item).catch(() => {}));
         await this.putLocal(item);
         return item;
       }
       await this.putLocal(item);
-      fetch(`${SUPABASE_URL}/rest/v1/agendamentos`, {
-        method: "POST",
-        headers: { ...SUPABASE_HEADERS, "Prefer": "resolution=merge-duplicates" },
-        body: JSON.stringify(item),
-      }).catch((e) => console.warn("Supabase put:", e));
+      cloudSend("put:" + item.id, putThunk, false).catch((e) => console.warn("Supabase put:", e));
       return item;
     },
     async del(id, opts = {}) {
+      const delThunk = () => fetch(`${SUPABASE_URL}/rest/v1/agendamentos?id=eq.${id}`, {
+        method: "DELETE",
+        headers: SUPABASE_HEADERS,
+      });
       if (opts && opts.strict) {
-        const res = await fetch(`${SUPABASE_URL}/rest/v1/agendamentos?id=eq.${id}`, {
-          method: "DELETE",
-          headers: SUPABASE_HEADERS,
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const self = this;
+        await cloudSend("del:" + id, delThunk, true, () => self.del(id).catch(() => {}));
       }
       await new Promise((resolve, reject) => {
         const r = this.tx("readwrite").delete(id);
@@ -431,10 +656,7 @@
         r.onerror = () => reject(r.error);
       });
       if (!opts || !opts.strict) {
-        fetch(`${SUPABASE_URL}/rest/v1/agendamentos?id=eq.${id}`, {
-          method: "DELETE",
-          headers: SUPABASE_HEADERS,
-        }).catch((e) => console.warn("Supabase del:", e));
+        cloudSend("del:" + id, delThunk, false).catch((e) => console.warn("Supabase del:", e));
       }
     },
     async importAll(items, syncToCloud = false) {
@@ -505,11 +727,11 @@
             }
           }
           if (pending.length) {
-            await fetch(`${SUPABASE_URL}/rest/v1/agendamentos`, {
+            await cloudSend("pull-push", () => fetch(`${SUPABASE_URL}/rest/v1/agendamentos`, {
               method: "POST",
               headers: { ...SUPABASE_HEADERS, Prefer: "resolution=merge-duplicates" },
               body: JSON.stringify(pending),
-            });
+            }), true);
             for (const item of pending) {
               const i = appts.findIndex((x) => x.id === item.id);
               if (i >= 0) appts[i] = item;
@@ -586,11 +808,11 @@
       createdAt: updatedAt,
       updatedAt,
     };
-    return fetch(`${SUPABASE_URL}/rest/v1/agendamentos`, {
+    return cloudSend("finance", () => fetch(`${SUPABASE_URL}/rest/v1/agendamentos`, {
       method: "POST",
       headers: { ...SUPABASE_HEADERS, Prefer: "resolution=merge-duplicates" },
       body: JSON.stringify(row),
-    }).catch((e) => console.warn("Supabase financeiro:", e));
+    }), false, () => pushFinance()).catch((e) => console.warn("Supabase financeiro:", e));
   }
 
   function active(list) {
@@ -1453,7 +1675,60 @@
     renderDash(list);
     updateSidebarAndLegend(list);
     renderClients();
+    paintAgendaSearch(list);
   }
+
+  function agendaSearchQuery() {
+    const el = $("agendaSearch");
+    return el ? el.value.trim() : "";
+  }
+  function paintAgendaSearch(list) {
+    const box = $("searchResults");
+    const ws = document.querySelector(".agenda-workspace");
+    if (!box) return;
+    const q = agendaSearchQuery();
+    if (!q) {
+      box.hidden = true;
+      box.innerHTML = "";
+      if (ws) ws.hidden = false;
+      return;
+    }
+    const norm = clientKey(q);
+    const hits = active(list)
+      .filter((x) => clientKey(x.cliente).includes(norm))
+      .sort((a, b) => a.data.localeCompare(b.data) || a.inicioMin - b.inicioMin);
+    if (ws) ws.hidden = true;
+    box.hidden = false;
+    if (!hits.length) {
+      box.innerHTML = `<p class="search-empty">Nenhum horário de "${esc(q)}" na agenda.</p>`;
+      return;
+    }
+    const total = hits.reduce((s, x) => s + figures(x).total, 0);
+    box.innerHTML =
+      `<p class="search-total">${hits.length} ${hits.length === 1 ? "horário" : "horários"} · Total ${money(total)}</p>` +
+      hits.map((x) => {
+        const d = fromIso(x.data);
+        const ddmm = `${x.data.slice(8, 10)}/${x.data.slice(5, 7)}`;
+        return `<button type="button" class="search-hit" data-goto="${x.data}">` +
+          `<span class="sh-date">${esc(WEEKDAYS_SHORT[d.getDay()])} ${esc(ddmm)}</span>` +
+          `<span class="sh-time">${esc(minutesToHHMM(x.inicioMin))}–${esc(minutesToHHMM(x.inicioMin + x.duracaoMin))} · ${esc(x.cliente)}</span>` +
+          `<span class="sh-value">${esc(money(figures(x).total))}</span></button>`;
+      }).join("");
+  }
+  const agendaSearchEl = $("agendaSearch");
+  if (agendaSearchEl) agendaSearchEl.addEventListener("input", async () => {
+    paintAgendaSearch(await store.all());
+  });
+  const searchResultsEl = $("searchResults");
+  if (searchResultsEl) searchResultsEl.addEventListener("click", (e) => {
+    const hit = e.target.closest("[data-goto]");
+    if (!hit) return;
+    const input = $("agendaSearch");
+    if (input) input.value = "";
+    cursor = fromIso(hit.dataset.goto);
+    view = "dia";
+    render();
+  });
 
   function dashBounds() {
     const today = startOfDay(now());
@@ -1507,7 +1782,158 @@
     return stripAccents(String(name || "").toLowerCase()).trim();
   }
 
+  function fmtDiegoDayShort(iso) {
+    const dt = fromIso(iso);
+    const dows = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+    return `${dows[dt.getDay()]} ${pad(dt.getDate())}/${pad(dt.getMonth() + 1)}`;
+  }
+
+  function renderDiegoCard(list) {
+    const card = $("diegoCard");
+    if (!card) return;
+    const state = computeDiegoState(list, diegoSettlements);
+    const hasDue = state.totalMin > 0 && state.agendamentoIds.length > 0;
+    const totalLine = hasDue
+      ? `${fmtHoursNum(state.totalHours)} — ${money(state.totalReais)} a pagar`
+      : `Nada a pagar ao Diego — ${money(0)}`;
+
+    const weeksHtml = hasDue
+      ? `<div class="diego-weeks">
+          ${state.weeks
+            .map(
+              (wk) => `<div class="diego-week-row">
+                <span>${esc(wk.label)}</span>
+                <span class="diego-week-val">${esc(fmtHoursNum(wk.horas))} — ${esc(money(wk.reais))}</span>
+              </div>`
+            )
+            .join("")}
+          ${state.weeks.length > 1
+            ? `<div class="diego-week-row is-sum">
+                <span>Total pendente</span>
+                <span>${esc(fmtHoursNum(state.totalHours))} — ${esc(money(state.totalReais))}</span>
+              </div>`
+            : ""}
+        </div>`
+      : "";
+
+    const daysHtml = hasDue
+      ? `<details class="diego-days-details" open>
+          <summary>
+            <span>Dias na conta (${state.pendingItems.length})</span>
+            <span>${esc(fmtHoursNum(state.totalHours))}</span>
+          </summary>
+          <ul class="diego-days-list">
+            ${state.pendingItems
+              .map((item) => {
+                const faixa = `${minutesToHHMM(item.inicioMin)}–${minutesToHHMM(item.inicioMin + item.duracaoMin)}`;
+                return `<li>
+                  <span><strong>${esc(item.cliente)}</strong> — ${esc(fmtDiegoDayShort(item.data))}, ${esc(faixa)}</span>
+                  <span class="diego-day-hours">${esc(fmtHours(item.duracaoMin))}</span>
+                </li>`;
+              })
+              .join("")}
+          </ul>
+        </details>`
+      : "";
+
+    const histRows = diegoSettlements.slice(0, 8);
+    const histHtml = histRows.length
+      ? `<ul class="diego-hist-list">
+          ${histRows
+            .map(
+              (h) => `<li>
+                <span>${esc(fmtIso(h.pagoEm))} — ${esc(fmtHoursNum(h.horas))}</span>
+                <strong>${esc(money(h.valor_total))}</strong>
+              </li>`
+            )
+            .join("")}
+        </ul>`
+      : `<p class="diego-hist-empty">Nenhum acerto registrado ainda.</p>`;
+
+    card.innerHTML = `
+      <div class="diego-head">
+        <h3 id="diegoTitle" class="diego-title">🚗 Diego — Acerto do motorista</h3>
+        <span class="diego-rate-badge">${esc(money(DIEGO_RATE))}/h</span>
+      </div>
+      <div class="diego-total ${hasDue ? "is-due" : "is-clear"}">
+        <div class="diego-total-main">${esc(totalLine)}</div>
+        <p class="diego-scope-note">Contando horas rodadas de ${esc(fmtIso(state.startDate))} até ${esc(fmtDiegoDayShort(state.endDate))} (semanas futuras entram quando chegar a semana delas).</p>
+      </div>
+      ${weeksHtml}
+      ${daysHtml}
+      <p id="diegoErr" class="err" hidden></p>
+      <button type="button" id="diegoPayBtn" class="diego-pay-btn"${!hasDue || diegoPaying ? " disabled" : ""}>
+        ${hasDue
+          ? (diegoPaying ? "Salvando acerto..." : `Acertei com o Diego — ${esc(money(state.totalReais))}`)
+          : "Nada pendente"}
+      </button>
+      <div class="diego-hist">
+        <h4 class="diego-hist-title">Últimos acertos</h4>
+        ${histHtml}
+      </div>
+    `;
+
+    const payBtn = $("diegoPayBtn");
+    if (payBtn) {
+      payBtn.addEventListener("click", handleDiegoPay);
+    }
+  }
+
+  async function handleDiegoPay() {
+    if (diegoPaying) return;
+    const errEl = $("diegoErr");
+    if (errEl) errEl.hidden = true;
+    diegoPaying = true;
+    const payBtn = $("diegoPayBtn");
+    if (payBtn) {
+      payBtn.disabled = true;
+      payBtn.textContent = "Conferindo...";
+    }
+    try {
+      await diegoStore.pull();
+      const freshList = await store.all();
+      const state = computeDiegoState(freshList, diegoSettlements);
+      if (!state.agendamentoIds.length || state.totalMin <= 0) {
+        diegoPaying = false;
+        renderDiegoCard(freshList);
+        say("ok", "Nada pendente para acertar com o Diego.");
+        return;
+      }
+      const confirmed = await confirmAction({
+        title: "Confirmar acerto do Diego?",
+        msg: `Tem certeza? Vai marcar ${fmtHoursNum(state.totalHours)} — ${money(state.totalReais)} como pago ao Diego.`,
+        okLabel: "Sim, marquei como pago",
+      });
+      if (!confirmed) {
+        diegoPaying = false;
+        renderDiegoCard(freshList);
+        return;
+      }
+      if (payBtn) payBtn.textContent = "Salvando acerto...";
+      await diegoStore.create({
+        horas: state.totalHours,
+        valor_hora: DIEGO_RATE,
+        valor_total: state.totalReais,
+        agendamentoIds: state.agendamentoIds,
+        pagoEm: isoDate(startOfDay(now())),
+      });
+      diegoPaying = false;
+      renderDash(freshList);
+      say("ok", `Acerto do Diego registrado: ${fmtHoursNum(state.totalHours)} — ${money(state.totalReais)}.`);
+    } catch (err) {
+      diegoPaying = false;
+      const freshList = await store.all().catch(() => []);
+      renderDiegoCard(freshList);
+      const errNow = $("diegoErr");
+      if (errNow) {
+        errNow.hidden = false;
+        errNow.textContent = (err && err.message) || "Não salvou o acerto, tente de novo.";
+      }
+    }
+  }
+
   function renderDash(list) {
+    renderDiegoCard(list);
     const { from, to, label } = dashBounds();
     const monthNav = $("dashMonthNav");
     if (monthNav) monthNav.hidden = dashRange !== "mes";
@@ -3985,22 +4411,37 @@
 
   store.open().then(async (d) => {
     db = d;
+    setSync("saving");
     render();
-    const [cloudOk] = await Promise.all([store.pullCloud(), clientsStore.pull()]);
+    const [cloudOk] = await Promise.all([store.pullCloud(), clientsStore.pull(), diegoStore.pull()]);
+    if (syncPending === 0 && syncRetry.size === 0) {
+      if (cloudOk) setSync("saved");
+      else setSync("error");
+    }
     if (!cloudOk) {
       await pullFile();
     }
     render();
   }).catch((err) => say("bad", "Banco local não abriu: " + err.message));
 
+  window.addEventListener("online", () => {
+    flushSync();
+  });
+  const syncBtn = $("syncState");
+  if (syncBtn) syncBtn.addEventListener("click", () => {
+    flushSync();
+  });
+
   window.addEventListener("focus", async () => {
-    const [a, c] = await Promise.all([store.pullCloud(), clientsStore.pull()]);
-    if (a || c) render();
+    await flushSync();
+    const [a, c, d] = await Promise.all([store.pullCloud(), clientsStore.pull(), diegoStore.pull()]);
+    if (a || c || d) render();
   });
   document.addEventListener("visibilitychange", async () => {
     if (!document.hidden) {
-      const [a, c] = await Promise.all([store.pullCloud(), clientsStore.pull()]);
-      if (a || c) render();
+      await flushSync();
+      const [a, c, d] = await Promise.all([store.pullCloud(), clientsStore.pull(), diegoStore.pull()]);
+      if (a || c || d) render();
     }
   });
 })();

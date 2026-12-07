@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=37">
+  <link rel="stylesheet" href="styles.css?v=39">
 </head>
 <body>
   <header class="top">
@@ -51,6 +51,7 @@
     </nav>
 
     <div class="header-actions">
+      <button type="button" id="syncState" class="sync" data-state="saving" title="Estado da nuvem — toque para tentar de novo">Salvando...</button>
       <p class="hours" title="Horário de funcionamento"><span class="live-dot" aria-hidden="true"></span> seg–sáb · 8:30–11:30 · 14:00–18:00 · <span id="rateHint">R$ 50/h</span></p>
       <button type="button" class="header-hoje" id="headerHojeBtn">📅 Hoje</button>
     </div>
@@ -75,6 +76,10 @@
         <button type="button" class="ghost" id="hojeBtn">Hoje</button>
       </div>
 
+      <div class="agenda-search-row">
+        <input id="agendaSearch" type="search" placeholder="Buscar cliente..." autocomplete="off" aria-label="Buscar cliente na agenda">
+      </div>
+      <div id="searchResults" class="search-results" hidden></div>
       <div class="agenda-workspace">
         <div id="calendar" class="calendar"></div>
 
@@ -161,6 +166,7 @@
       </div>
       <p class="dash-span" id="dashSpan"></p>
       <div id="dashKpis" class="kpis"></div>
+      <section class="diego-card" id="diegoCard" aria-labelledby="diegoTitle"></section>
       <h3 class="dash-h">Por cliente</h3>
       <div class="table-wrap">
         <table class="ledger" id="dashClients">
@@ -443,7 +449,7 @@
     </button>
   </nav>
 
-  <script src="app.js?v=35"></script>
+  <script src="app.js?v=37"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", function () {
