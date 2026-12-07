@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=35">
+  <link rel="stylesheet" href="styles.css?v=36">
 </head>
 <body>
   <header class="top">
@@ -38,6 +38,9 @@
     <nav class="tabs desktop-tabs" aria-label="Seções">
       <button type="button" class="tab is-on" data-panel="agenda">
         <span class="tab-icon">📅</span> Agenda
+      </button>
+      <button type="button" class="tab" data-panel="clientes">
+        <span class="tab-icon">👥</span> Clientes
       </button>
       <button type="button" class="tab" data-panel="dashboard">
         <span class="tab-icon">📊</span> Dashboard
@@ -119,6 +122,20 @@
           + Novo Agendamento
         </button>
       </div>
+    </section>
+
+    <section class="board clients-board" id="panel-clientes">
+      <div class="toolbar clients-bar">
+        <div class="clients-title-wrap">
+          <h2>Clientes cadastrados</h2>
+          <span id="clientsCountBadge" class="clients-count-badge">0</span>
+        </div>
+        <div class="clients-controls">
+          <input type="search" id="clientSearch" class="client-search-input" placeholder="🔍 Buscar cliente pelo nome..." autocomplete="off" aria-label="Buscar cliente">
+          <button type="button" id="btnNovoCliente" class="btn-novo-agendamento btn-novo-cliente">+ Novo cliente</button>
+        </div>
+      </div>
+      <div id="clientsList" class="clients-grid"></div>
     </section>
 
     <section class="board dash" id="panel-dashboard">
@@ -211,12 +228,16 @@
     </aside>
   </main>
 
-  <dialog id="editDlg" class="dlg">
+  <dialog id="editDlg" class="dlg" closedby="any" aria-labelledby="editTitle">
     <form id="editForm" method="dialog">
       <h3 id="editTitle">Compromisso</h3>
       <div class="row3">
         <label>Cliente
-          <input name="cliente" required>
+          <div class="edit-client-picker">
+            <select name="clienteSelect" id="editClienteSelect" aria-label="Escolher cliente"></select>
+            <button type="button" id="editNewClientBtn" class="ghost btn-mini-add" title="Cadastrar novo cliente">+ Novo</button>
+          </div>
+          <input name="cliente" type="hidden" required>
         </label>
         <label>Serviço
           <input name="servico" value="Carro de som">
@@ -284,12 +305,45 @@
     </form>
   </dialog>
 
-  <dialog id="addDlg" class="dlg">
+  <dialog id="addDlg" class="dlg" closedby="any" aria-labelledby="addTitle">
     <form id="addForm">
-      <h3 id="addTitle">Quais dias?</h3>
+      <h3 id="addTitle">Qual cliente?</h3>
       <p id="addLead" class="hint"></p>
-      <div id="addCal"></div>
+      <div id="addClientStep" class="add-client-step">
+        <input type="search" id="pickClientSearch" class="client-search-input" placeholder="🔍 Buscar cliente..." autocomplete="off" aria-label="Buscar cliente">
+        <div id="pickClientList" class="pick-client-list"></div>
+        <button type="button" id="pickNewClientToggle" class="btn-inline-new-client">+ Cadastrar novo cliente</button>
+        <div id="inlineNewClientBox" class="inline-new-client" hidden>
+          <p class="inline-new-title">Novo cliente</p>
+          <label>Nome *
+            <input type="text" id="inlineClientNome" placeholder="Ex.: Loja do João" autocomplete="off">
+          </label>
+          <div class="row2">
+            <label>WhatsApp (opcional)
+              <input type="tel" id="inlineClientWhats" placeholder="98 99999-9999" autocomplete="off">
+            </label>
+            <label>Cor
+              <input type="color" id="inlineClientCor" value="#10b981">
+            </label>
+          </div>
+          <div class="row2">
+            <label>Valor/hora (R$)
+              <input type="number" id="inlineClientValor" min="0" step="0.01" value="50">
+            </label>
+            <label>Desconto/hora (R$)
+              <input type="number" id="inlineClientDesc" min="0" step="0.01" value="0">
+            </label>
+          </div>
+          <p id="inlineClientErr" class="err" hidden></p>
+          <div class="inline-new-actions">
+            <button type="button" id="inlineClientSave" class="ok">Salvar e usar</button>
+            <button type="button" id="inlineClientCancel" class="ghost">Cancelar</button>
+          </div>
+        </div>
+      </div>
+      <div id="addCal" hidden></div>
       <div id="addTime" class="add-time" hidden>
+        <div id="addPriceBadge" class="add-price-badge"></div>
         <div class="row2">
           <label>Começa
             <select name="inicio"></select>
@@ -302,10 +356,53 @@
       </div>
       <p id="addErr" class="err" hidden></p>
       <menu>
-        <button type="button" id="addMonth" class="warn">Mês todo</button>
+        <button type="button" id="addMonth" class="warn" hidden>Mês todo</button>
         <button type="submit" class="ok" id="addNext">Próximo</button>
-        <button type="button" class="ghost" id="addBack">Voltar</button>
+        <button type="button" class="ghost" id="addBack">Fechar</button>
         <button type="button" class="ghost" id="addClose">Fechar</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="clientDlg" class="dlg" closedby="any" aria-labelledby="clientDlgTitle">
+    <form id="clientForm">
+      <h3 id="clientDlgTitle">Novo cliente</h3>
+      <label>Nome do cliente *
+        <input name="nome" required autocomplete="off" placeholder="Ex.: Mearim Motos">
+      </label>
+      <label>WhatsApp (opcional)
+        <input name="whatsapp" type="tel" autocomplete="off" placeholder="Ex.: 98 99999-9999">
+      </label>
+      <div class="row2">
+        <label>Valor por hora (R$)
+          <input name="valor_hora" type="number" min="0" step="0.01" value="50" required>
+        </label>
+        <label>Desconto por hora (R$)
+          <input name="desconto_hora" type="number" min="0" step="0.01" value="0" required>
+        </label>
+      </div>
+      <p id="clientRatePreview" class="tally"></p>
+      <label>Cor na agenda
+        <div id="clientColorSwatches" class="color-swatches"></div>
+        <input name="cor" type="hidden" value="#10b981">
+      </label>
+      <p id="clientErr" class="err" hidden></p>
+      <menu>
+        <button type="submit" class="ok">Salvar</button>
+        <button type="button" id="clientDeleteBtn" class="danger" hidden>Excluir</button>
+        <button type="button" id="clientCloseBtn" class="ghost">Fechar</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="confirmDlg" class="dlg confirm-dlg" closedby="closerequest" aria-labelledby="confirmTitle">
+    <form method="dialog">
+      <h3 id="confirmTitle">Tem certeza que deseja apagar?</h3>
+      <p id="confirmMsg" class="confirm-msg"></p>
+      <p id="confirmWarn" class="confirm-warn" hidden></p>
+      <menu>
+        <button type="submit" value="cancel" class="ghost" autofocus>Cancelar</button>
+        <button type="submit" value="confirm" class="danger" id="confirmOkBtn">Sim, apagar</button>
       </menu>
     </form>
   </dialog>
@@ -314,6 +411,10 @@
     <button type="button" class="tab is-on" data-panel="agenda">
       <span class="nav-icon">📅</span>
       <span class="nav-label">Agenda</span>
+    </button>
+    <button type="button" class="tab" data-panel="clientes">
+      <span class="nav-icon">👥</span>
+      <span class="nav-label">Clientes</span>
     </button>
     <button type="button" class="tab" data-panel="dashboard">
       <span class="nav-icon">📊</span>
@@ -325,7 +426,7 @@
     </button>
   </nav>
 
-  <script src="app.js?v=33"></script>
+  <script src="app.js?v=34"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", function () {

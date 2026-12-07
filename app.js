@@ -12,6 +12,8 @@
   const SETTINGS_KEY = "seiko-carro-som-settings";
   const PAY_KEY = "seiko-carro-som-pagamentos";
   const DISC_KEY = "seiko-carro-som-descontos";
+  const CLIENTS_KEY = "seiko-carro-som-clientes";
+  const CLIENT_SWATCHES = ["#10b981", "#ef4444", "#2563eb", "#8b5cf6", "#f59e0b", "#06b6d4", "#ec4899", "#14b8a6", "#6366f1", "#84cc16"];
   const DEFAULT_RATE = 50;
 
   const $ = (id) => document.getElementById(id);
@@ -30,6 +32,9 @@
   let db;
   let settings = loadSettings();
   let payments = loadPayments();
+  let clients = loadClients();
+  let editingClient = null;
+  let onClientSavedCallback = null;
   let discounts = [];
   persistDiscounts();
   let payTarget = null;
@@ -40,7 +45,7 @@
   let histPago = "todos";
   let pagoEditing = false;
   let addWaitName = false;
-  const addState = { cliente: "", month: startOfDay(now()), days: new Set(), step: "dias" };
+  const addState = { cliente: "", clientObj: null, month: startOfDay(now()), days: new Set(), step: "cliente", presetStart: null };
   const CMD_PLACEHOLDER = "Ex.: Coloca Maria segunda, quarta e sexta às 9h, 1 hora cada dia";
 
   function hm(s) {
@@ -88,6 +93,8 @@
     return OPEN_DAYS.has(weekday(d));
   }
   function colorFor(name) {
+    const matched = findClientByName(name);
+    if (matched && matched.cor) return matched.cor;
     const norm = (name || "").toLowerCase().trim();
     if (norm.includes("mearim") || norm.includes("mearin")) return "#10b981"; // Verde vibrante
     if (norm.includes("mulek")) return "#ef4444"; // Vermelho vibrante
@@ -149,6 +156,131 @@
     localStorage.setItem(PAY_KEY, JSON.stringify(payments));
     pushFinance();
   }
+  function normalizeClient(raw) {
+    if (!raw || !String(raw.nome || "").trim()) return null;
+    const valorHora = Number(raw.valor_hora);
+    const descontoHora = Number(raw.desconto_hora);
+    return {
+      id: String(raw.id || uid()),
+      nome: String(raw.nome).trim(),
+      whatsapp: String(raw.whatsapp || "").trim(),
+      cor: String(raw.cor || "").trim() || "#10b981",
+      valor_hora: Number.isFinite(valorHora) && valorHora >= 0 ? round2(valorHora) : DEFAULT_RATE,
+      desconto_hora: Number.isFinite(descontoHora) && descontoHora >= 0 ? round2(descontoHora) : 0,
+      ativo: raw.ativo !== false,
+      createdAt: raw.createdAt || new Date().toISOString(),
+      updatedAt: raw.updatedAt || new Date().toISOString(),
+    };
+  }
+  function loadClients() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(CLIENTS_KEY) || "[]");
+      if (!Array.isArray(raw)) return [];
+      return raw.map(normalizeClient).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+  function persistClientsLocal() {
+    localStorage.setItem(CLIENTS_KEY, JSON.stringify(clients));
+  }
+  function activeClients() {
+    return clients.filter((c) => c.ativo !== false).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+  }
+  function findClientByName(name) {
+    const key = clientKey(name);
+    if (!key) return null;
+    return clients.find((c) => c.ativo !== false && clientKey(c.nome) === key)
+      || clients.find((c) => clientKey(c.nome) === key)
+      || null;
+  }
+  function clientRateInfo(client) {
+    const baseRate = Number.isFinite(settings.valorHora) ? settings.valorHora : DEFAULT_RATE;
+    if (!client) return { valorHora: baseRate, descontoHora: 0, horaFica: baseRate, effectiveDescHora: 0 };
+    const valorHora = Number.isFinite(Number(client.valor_hora)) ? round2(client.valor_hora) : baseRate;
+    const descontoHora = Math.max(0, round2(Number(client.desconto_hora) || 0));
+    const horaFica = Math.max(0, round2(valorHora - descontoHora));
+    const effectiveDescHora = Math.max(0, round2(baseRate - horaFica));
+    return { valorHora, descontoHora, horaFica, effectiveDescHora };
+  }
+  function clientEffectiveDiscount(client) {
+    return clientRateInfo(client).effectiveDescHora;
+  }
+  const clientsStore = {
+    async pull() {
+      try {
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/clientes?select=*&order=nome.asc`, {
+          headers: SUPABASE_HEADERS,
+          cache: "no-store",
+        });
+        if (!res.ok) return false;
+        const rows = await res.json();
+        if (!Array.isArray(rows)) return false;
+        clients = rows.map(normalizeClient).filter(Boolean);
+        persistClientsLocal();
+        return true;
+      } catch (e) {
+        console.warn("Supabase pull clientes:", e);
+        return false;
+      }
+    },
+    async save(data, isUpdate = false) {
+      const nowIso = new Date().toISOString();
+      const normalized = normalizeClient({
+        ...data,
+        id: data.id || uid(),
+        createdAt: data.createdAt || nowIso,
+        updatedAt: nowIso,
+      });
+      if (!normalized) throw new Error("Informe o nome do cliente.");
+      const dup = clients.find((c) => c.id !== normalized.id && clientKey(c.nome) === clientKey(normalized.nome));
+      if (dup) throw new Error(`Já existe um cliente chamado "${dup.nome}".`);
+
+      const url = isUpdate
+        ? `${SUPABASE_URL}/rest/v1/clientes?id=eq.${encodeURIComponent(normalized.id)}`
+        : `${SUPABASE_URL}/rest/v1/clientes`;
+      const method = isUpdate ? "PATCH" : "POST";
+      const payload = isUpdate
+        ? {
+            nome: normalized.nome,
+            whatsapp: normalized.whatsapp,
+            cor: normalized.cor,
+            valor_hora: normalized.valor_hora,
+            desconto_hora: normalized.desconto_hora,
+            ativo: normalized.ativo,
+            updatedAt: normalized.updatedAt,
+          }
+        : normalized;
+      const res = await fetch(url, {
+        method,
+        headers: { ...SUPABASE_HEADERS, Prefer: "return=representation" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => "");
+        if (txt.includes("duplicate") || res.status === 409) {
+          throw new Error("Já existe um cliente com esse nome.");
+        }
+        throw new Error("Não foi possível salvar o cliente na nuvem.");
+      }
+      const savedRows = await res.json().catch(() => []);
+      const saved = normalizeClient(Array.isArray(savedRows) && savedRows[0] ? savedRows[0] : normalized) || normalized;
+      const idx = clients.findIndex((c) => c.id === saved.id);
+      if (idx >= 0) clients[idx] = saved;
+      else clients.push(saved);
+      persistClientsLocal();
+      return saved;
+    },
+    async remove(id) {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/clientes?id=eq.${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: SUPABASE_HEADERS,
+      });
+      if (!res.ok) throw new Error("Não foi possível excluir o cliente na nuvem.");
+      clients = clients.filter((c) => c.id !== id);
+      persistClientsLocal();
+    },
+  };
   function loadDiscounts() {
     try {
       const raw = JSON.parse(localStorage.getItem(DISC_KEY) || "[]");
@@ -1214,18 +1346,23 @@
 
   async function saveSlots(slots, parsed, serieId) {
     const nowIso = new Date().toISOString();
+    const matched = parsed.clientObj || findClientByName(parsed.cliente);
+    const clienteNome = matched ? matched.nome : parsed.cliente;
+    const descHora = parsed.descontoHora != null
+      ? parsed.descontoHora
+      : (matched ? clientEffectiveDiscount(matched) : 0);
     for (const s of slots) {
       await store.put({
         id: uid(),
         serieId,
-        cliente: parsed.cliente,
+        cliente: clienteNome,
         servico: parsed.servico || "Carro de som",
         data: s.data,
         inicioMin: s.inicioMin,
         duracaoMin: s.duracaoMin,
         observacoes: parsed.observacoes || "",
         desconto: 0,
-        descontoHora: 0,
+        descontoHora: descHora,
         pago: false,
         status: "ativo",
         createdAt: nowIso,
@@ -1296,6 +1433,7 @@
     });
     renderDash(list);
     updateSidebarAndLegend(list);
+    renderClients();
   }
 
   function dashBounds() {
@@ -2319,9 +2457,32 @@
       )} · desc./h ${money(Math.max(0, descH))} · total ${money(f.total)}`;
     }
   }
+  function populateEditClientSelect(currentName) {
+    const sel = $("editClienteSelect");
+    if (!sel) return;
+    const list = activeClients();
+    const hasCurrent = list.some((c) => clientKey(c.nome) === clientKey(currentName));
+    const opts = [];
+    if (currentName && !hasCurrent) {
+      opts.push(`<option value="${esc(currentName)}">${esc(currentName)} (não cadastrado)</option>`);
+    }
+    for (const c of list) {
+      const info = clientRateInfo(c);
+      const label = info.descontoHora > 0
+        ? `${c.nome} (${money(info.horaFica)}/h)`
+        : `${c.nome} (${money(info.horaFica)}/h)`;
+      opts.push(`<option value="${esc(c.nome)}">${esc(label)}</option>`);
+    }
+    sel.innerHTML = opts.join("");
+    const exact = list.find((c) => clientKey(c.nome) === clientKey(currentName));
+    sel.value = exact ? exact.nome : (currentName || (list[0] ? list[0].nome : ""));
+    if (editForm && editForm.cliente) editForm.cliente.value = sel.value;
+  }
+
   function openEdit(item) {
     editing = withFinance(item);
-    editForm.cliente.value = item.cliente;
+    populateEditClientSelect(item.cliente);
+    editForm.cliente.value = $("editClienteSelect") ? $("editClienteSelect").value : item.cliente;
     editForm.servico.value = item.servico || "Carro de som";
     editForm.data.value = item.data;
     editForm.inicio.value = minutesToHHMM(item.inicioMin);
@@ -2339,11 +2500,7 @@
   }
 
   function quickBook(iso, t) {
-    cmd.value = `Agenda 1 hora pra  em ${iso.split("-").reverse().join("/")} às ${minutesToHHMM(t)}`;
-    cmd.focus();
-    const pos = "Agenda 1 hora pra ".length;
-    cmd.setSelectionRange(pos, pos);
-    document.querySelector('.tab[data-panel="comandos"]').click();
+    openAddFlow({ presetDay: iso, presetStart: t });
   }
 
   editForm.addEventListener("submit", async (e) => {
@@ -2458,21 +2615,38 @@
     const box = $("addDlg");
     if (box && box.open) box.close();
     addWaitName = false;
+    const inlineBox = $("inlineNewClientBox");
+    if (inlineBox) inlineBox.hidden = true;
     if (cmd) cmd.placeholder = CMD_PLACEHOLDER;
   }
-  function beginAddCliente() {
+  function openAddFlow({ presetDay = null, presetStart = null } = {}) {
     closeAdd();
-    addWaitName = true;
-    pending = null;
-    cmd.placeholder = "Nome do cliente. Ex.: Mearim Motos";
-    cmd.focus();
-    const tab = document.querySelector('.tab[data-panel="comandos"]');
-    if (tab) tab.click();
-    say("ok", "Qual o nome do cliente? Digita aqui embaixo e aperta Enviar.");
+    addState.cliente = "";
+    addState.clientObj = null;
+    addState.days = new Set(presetDay ? [presetDay] : []);
+    addState.presetStart = presetStart;
+    addState.step = "cliente";
+    addState.month = monthStart(presetDay ? fromIso(presetDay) : startOfDay(now()));
+    const searchEl = $("pickClientSearch");
+    if (searchEl) searchEl.value = "";
+    const inlineBox = $("inlineNewClientBox");
+    if (inlineBox) inlineBox.hidden = true;
+    const inlineErr = $("inlineClientErr");
+    if (inlineErr) inlineErr.hidden = true;
+    paintAdd();
+    const box = $("addDlg");
+    if (box && !box.open) box.showModal();
+    if (searchEl) searchEl.focus();
+  }
+  function beginAddCliente() {
+    openAddFlow();
   }
   function openAddCalendar(cliente) {
-    addState.cliente = cliente;
+    const matched = findClientByName(cliente);
+    addState.cliente = matched ? matched.nome : cliente;
+    addState.clientObj = matched || null;
     addState.days = new Set();
+    addState.presetStart = null;
     addState.step = "dias";
     addState.month = monthStart(startOfDay(now()));
     paintAdd();
@@ -2484,6 +2658,7 @@
     const inicioMin = Number(form.inicio.value);
     const fim = Number(form.fim.value);
     const duracaoMin = fim - inicioMin;
+    const matched = addState.clientObj || findClientByName(addState.cliente);
     const slots = [...addState.days].sort().map((data) => ({
       data,
       date: fromIso(data),
@@ -2491,12 +2666,54 @@
       duracaoMin,
     }));
     return {
-      cliente: addState.cliente,
+      cliente: matched ? matched.nome : addState.cliente,
+      clientObj: matched || null,
+      descontoHora: matched ? clientEffectiveDiscount(matched) : 0,
       servico: "Carro de som",
       missing: [],
       slots,
       durationAssumed: false,
     };
+  }
+  function paintPickClientList() {
+    const listEl = $("pickClientList");
+    const searchEl = $("pickClientSearch");
+    const toggleBtn = $("pickNewClientToggle");
+    if (!listEl) return;
+    const q = stripAccents(String(searchEl ? searchEl.value : "").toLowerCase()).trim();
+    const all = activeClients();
+    const filtered = q
+      ? all.filter((c) => stripAccents(c.nome.toLowerCase()).includes(q))
+      : all;
+
+    if (filtered.length) {
+      listEl.innerHTML = filtered
+        .map((c) => {
+          const info = clientRateInfo(c);
+          const sel = clientKey(addState.cliente) === clientKey(c.nome);
+          const rateTxt = info.descontoHora > 0
+            ? `${money(info.horaFica)}/h (desc. ${money(info.descontoHora)})`
+            : `${money(info.horaFica)}/h`;
+          return `<button type="button" class="pick-client-item${sel ? " is-selected" : ""}" data-pick-client="${esc(c.id)}">
+            <span class="pick-client-left">
+              <span class="client-card-dot" style="background:${esc(c.cor || "#10b981")};"></span>
+              <span class="pick-client-name">${esc(c.nome)}</span>
+            </span>
+            <span class="client-rate-pill${info.descontoHora > 0 ? " has-discount" : ""}">${esc(rateTxt)}</span>
+          </button>`;
+        })
+        .join("");
+    } else {
+      listEl.innerHTML = `<p class="hint" style="margin:6px 0;">Nenhum cliente encontrado com esse nome.</p>`;
+    }
+
+    if (toggleBtn) {
+      const typed = String(searchEl ? searchEl.value : "").trim();
+      const exactMatch = typed && all.some((c) => clientKey(c.nome) === clientKey(typed));
+      toggleBtn.textContent = typed && !exactMatch
+        ? `+ Cadastrar "${typed}" agora`
+        : "+ Cadastrar novo cliente";
+    }
   }
   function fillEndOptions(prefer) {
     const form = $("addForm");
@@ -2510,12 +2727,12 @@
   function fillAddTimes() {
     const form = $("addForm");
     if (!form) return;
-    const keepStart = Number(form.inicio.value) || hm("08:30");
+    const desiredStart = addState.presetStart != null ? addState.presetStart : (Number(form.inicio.value) || hm("08:30"));
     form.inicio.innerHTML = startOptions().map((t) => `<option value="${t}">${minutesToHHMM(t)}</option>`).join("");
-    form.inicio.value = [...form.inicio.options].some((o) => Number(o.value) === keepStart)
-      ? String(keepStart)
+    form.inicio.value = [...form.inicio.options].some((o) => Number(o.value) === desiredStart)
+      ? String(desiredStart)
       : String(hm("08:30"));
-    const keepEnd = Number(form.fim.value) || hm("09:30");
+    const keepEnd = addState.presetStart != null ? addState.presetStart + 60 : (Number(form.fim.value) || hm("09:30"));
     fillEndOptions(keepEnd);
   }
   function paintAddCal() {
@@ -2559,21 +2776,37 @@
   function paintAdd() {
     const err = $("addErr");
     if (err) err.hidden = true;
+    const onClient = addState.step === "cliente";
     const onDays = addState.step === "dias";
+    const onTime = addState.step === "horario";
+    const clientStep = $("addClientStep");
     const time = $("addTime");
     const cal = $("addCal");
     const monthBtn = $("addMonth");
     const next = $("addNext");
     const back = $("addBack");
+    const closeBtn = $("addClose");
     const title = $("addTitle");
     const lead = $("addLead");
-    if (time) time.hidden = onDays;
+    if (clientStep) clientStep.hidden = !onClient;
+    if (time) time.hidden = !onTime;
     if (cal) cal.hidden = !onDays;
     if (monthBtn) monthBtn.hidden = !onDays;
-    if (title) title.textContent = onDays ? "Quais dias?" : "Qual horário?";
-    if (back) back.textContent = onDays ? "Fechar" : "Voltar";
+    if (closeBtn) closeBtn.hidden = onClient;
+    if (title) title.textContent = onClient ? "Qual cliente?" : onDays ? "Quais dias?" : "Qual horário?";
+    if (back) back.textContent = onClient ? "Fechar" : "Voltar";
+    if (onClient) {
+      if (lead) lead.textContent = "Toque em um cliente da lista ou cadastre um novo sem sair daqui.";
+      if (next) {
+        next.textContent = "Próximo";
+        next.disabled = !addState.cliente;
+      }
+      paintPickClientList();
+      return;
+    }
     if (onDays) {
-      if (lead) lead.textContent = `${addState.cliente}. Marca os dias — pode ser ontem, se esqueceu. Domingo fica de fora.`;
+      const info = clientRateInfo(addState.clientObj || findClientByName(addState.cliente));
+      if (lead) lead.textContent = `${addState.cliente} (${money(info.horaFica)}/h). Marca os dias — pode ser ontem, se esqueceu. Domingo fica de fora.`;
       if (next) {
         next.textContent = "Próximo";
         next.disabled = addState.days.size === 0;
@@ -2588,12 +2821,21 @@
   }
   async function refreshAddHint() {
     const hint = $("addTimeHint");
+    const priceBadge = $("addPriceBadge");
     const next = $("addNext");
     const err = $("addErr");
     if (!hint || addState.step !== "horario") return;
     const form = $("addForm");
     const inicioMin = Number(form.inicio.value);
     const fim = Number(form.fim.value);
+    const matched = addState.clientObj || findClientByName(addState.cliente);
+    const info = clientRateInfo(matched);
+    if (priceBadge) {
+      const durH = fim > inicioMin ? (fim - inicioMin) / 60 : 0;
+      const totalDia = round2(durH * info.horaFica);
+      const descTxt = info.descontoHora > 0 ? ` · Desc. ${money(info.descontoHora)}/h aplicado automaticamente` : "";
+      priceBadge.textContent = `${addState.cliente} · ${money(info.horaFica)}/h${descTxt}${durH > 0 ? ` · ${fmtHours(fim - inicioMin)} = ${money(totalDia)}/dia` : ""}`;
+    }
     if (!endOptions(inicioMin).includes(fim)) {
       hint.textContent = "O fim fica na mesma parte do dia, sem atravessar o almoço.";
       if (next) next.disabled = true;
@@ -2670,11 +2912,363 @@
         paintAdd();
         return;
       }
+      if (addState.step === "dias") {
+        addState.step = "cliente";
+        paintAdd();
+        return;
+      }
       closeAdd();
     });
   }
   const addCloseBtn = $("addClose");
   if (addCloseBtn) addCloseBtn.addEventListener("click", closeAdd);
+
+  const pickClientSearch = $("pickClientSearch");
+  if (pickClientSearch) {
+    pickClientSearch.addEventListener("input", () => paintPickClientList());
+  }
+  const pickClientList = $("pickClientList");
+  if (pickClientList) {
+    pickClientList.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-pick-client]");
+      if (!btn) return;
+      const found = clients.find((c) => c.id === btn.dataset.pickClient);
+      if (!found) return;
+      addState.cliente = found.nome;
+      addState.clientObj = found;
+      addState.step = addState.presetStart != null && addState.days.size > 0 ? "horario" : "dias";
+      paintAdd();
+    });
+  }
+  const pickNewClientToggle = $("pickNewClientToggle");
+  const inlineNewClientBox = $("inlineNewClientBox");
+  if (pickNewClientToggle && inlineNewClientBox) {
+    pickNewClientToggle.addEventListener("click", () => {
+      const opening = inlineNewClientBox.hidden;
+      inlineNewClientBox.hidden = !opening;
+      if (opening) {
+        const searchVal = String(pickClientSearch ? pickClientSearch.value : "").trim();
+        const nomeEl = $("inlineClientNome");
+        if (nomeEl) {
+          nomeEl.value = searchVal;
+          nomeEl.focus();
+        }
+        const whatsEl = $("inlineClientWhats");
+        if (whatsEl) whatsEl.value = "";
+        const valorEl = $("inlineClientValor");
+        if (valorEl) valorEl.value = String(settings.valorHora || DEFAULT_RATE);
+        const descEl = $("inlineClientDesc");
+        if (descEl) descEl.value = "0";
+        const corEl = $("inlineClientCor");
+        if (corEl) corEl.value = CLIENT_SWATCHES[clients.length % CLIENT_SWATCHES.length];
+        const errEl = $("inlineClientErr");
+        if (errEl) errEl.hidden = true;
+      }
+    });
+  }
+  const inlineClientCancel = $("inlineClientCancel");
+  if (inlineClientCancel && inlineNewClientBox) {
+    inlineClientCancel.addEventListener("click", () => {
+      inlineNewClientBox.hidden = true;
+    });
+  }
+  const inlineClientSave = $("inlineClientSave");
+  if (inlineClientSave) {
+    inlineClientSave.addEventListener("click", async () => {
+      const errEl = $("inlineClientErr");
+      const nome = String($("inlineClientNome") ? $("inlineClientNome").value : "").trim();
+      const whatsapp = String($("inlineClientWhats") ? $("inlineClientWhats").value : "").trim();
+      const cor = String($("inlineClientCor") ? $("inlineClientCor").value : "#10b981").trim() || "#10b981";
+      const valor_hora = parseMoneyInput($("inlineClientValor") ? $("inlineClientValor").value : DEFAULT_RATE) || DEFAULT_RATE;
+      const desconto_hora = parseMoneyInput($("inlineClientDesc") ? $("inlineClientDesc").value : 0);
+      if (nome.length < 2) {
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = "Digite o nome do cliente.";
+        }
+        return;
+      }
+      try {
+        if (errEl) errEl.hidden = true;
+        inlineClientSave.disabled = true;
+        const saved = await clientsStore.save({ nome, whatsapp, cor, valor_hora, desconto_hora, ativo: true }, false);
+        if (inlineNewClientBox) inlineNewClientBox.hidden = true;
+        addState.cliente = saved.nome;
+        addState.clientObj = saved;
+        addState.step = addState.presetStart != null && addState.days.size > 0 ? "horario" : "dias";
+        renderClients();
+        paintAdd();
+      } catch (err) {
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = err.message || "Erro ao salvar cliente.";
+        }
+      } finally {
+        inlineClientSave.disabled = false;
+      }
+    });
+  }
+
+  const editClienteSelect = $("editClienteSelect");
+  if (editClienteSelect) {
+    editClienteSelect.addEventListener("change", () => {
+      const chosenName = editClienteSelect.value;
+      if (editForm && editForm.cliente) editForm.cliente.value = chosenName;
+      const matched = findClientByName(chosenName);
+      if (matched && editForm && editForm.descontoHora) {
+        editForm.descontoHora.value = String(clientEffectiveDiscount(matched));
+      }
+      refreshEditTotal();
+    });
+  }
+  const editNewClientBtn = $("editNewClientBtn");
+  if (editNewClientBtn) {
+    editNewClientBtn.addEventListener("click", () => {
+      openClientDialog(null, (saved) => {
+        populateEditClientSelect(saved.nome);
+        if (editForm && editForm.cliente) editForm.cliente.value = saved.nome;
+        if (editForm && editForm.descontoHora) {
+          editForm.descontoHora.value = String(clientEffectiveDiscount(saved));
+        }
+        refreshEditTotal();
+      });
+    });
+  }
+
+  function renderClients() {
+    const listEl = $("clientsList");
+    const badgeEl = $("clientsCountBadge");
+    const searchEl = $("clientSearch");
+    const all = activeClients();
+    if (badgeEl) badgeEl.textContent = String(all.length);
+    if (!listEl) return;
+    const q = stripAccents(String(searchEl ? searchEl.value : "").toLowerCase()).trim();
+    const filtered = q
+      ? all.filter((c) => stripAccents(c.nome.toLowerCase()).includes(q) || String(c.whatsapp || "").includes(q))
+      : all;
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="clients-empty">${
+        all.length ? "Nenhum cliente encontrado para essa busca." : "Nenhum cliente cadastrado ainda. Toque em + Novo cliente."
+      }</div>`;
+      return;
+    }
+    listEl.innerHTML = filtered
+      .map((c) => {
+        const info = clientRateInfo(c);
+        const rateTxt = info.descontoHora > 0
+          ? `${money(info.horaFica)}/h · Desc. ${money(info.descontoHora)}/h`
+          : `${money(info.horaFica)}/h`;
+        const whatsTxt = c.whatsapp ? `📱 ${esc(c.whatsapp)}` : "Sem WhatsApp";
+        return `<button type="button" class="client-card" data-client-id="${esc(c.id)}">
+          <span class="client-card-dot" style="background:${esc(c.cor || "#10b981")};"></span>
+          <span class="client-card-body">
+            <span class="client-card-name">${esc(c.nome)}</span>
+            <span class="client-card-meta">
+              <span class="client-rate-pill${info.descontoHora > 0 ? " has-discount" : ""}">${esc(rateTxt)}</span>
+              <span>${whatsTxt}</span>
+            </span>
+          </span>
+          <span class="client-card-arrow" aria-hidden="true">›</span>
+        </button>`;
+      })
+      .join("");
+  }
+
+  function renderClientSwatches(selectedColor) {
+    const wrap = $("clientColorSwatches");
+    const form = $("clientForm");
+    if (!wrap || !form) return;
+    const current = selectedColor || CLIENT_SWATCHES[0];
+    form.cor.value = current;
+    wrap.innerHTML = CLIENT_SWATCHES.map(
+      (hex) =>
+        `<button type="button" class="color-swatch${hex.toLowerCase() === current.toLowerCase() ? " is-on" : ""}" data-swatch="${hex}" style="background:${hex};" aria-label="Cor ${hex}" aria-pressed="${hex.toLowerCase() === current.toLowerCase() ? "true" : "false"}"></button>`
+    ).join("");
+  }
+
+  function refreshClientRatePreview() {
+    const form = $("clientForm");
+    const preview = $("clientRatePreview");
+    if (!form || !preview) return;
+    const valor = Math.max(0, round2(Number(String(form.valor_hora.value).replace(",", ".")) || 0));
+    const desc = Math.max(0, round2(Number(String(form.desconto_hora.value).replace(",", ".")) || 0));
+    const fica = Math.max(0, round2(valor - desc));
+    preview.textContent = desc > 0
+      ? `Hora fica: ${money(fica)}/h (${money(valor)} − ${money(desc)} de desconto)`
+      : `Hora fica: ${money(fica)}/h (sem desconto)`;
+  }
+
+  function openClientDialog(client = null, onSaved = null) {
+    editingClient = client ? { ...client } : null;
+    onClientSavedCallback = typeof onSaved === "function" ? onSaved : null;
+    const form = $("clientForm");
+    const title = $("clientDlgTitle");
+    const delBtn = $("clientDeleteBtn");
+    const errEl = $("clientErr");
+    const box = $("clientDlg");
+    if (!form || !box) return;
+    if (errEl) errEl.hidden = true;
+    if (title) title.textContent = editingClient ? "Editar cliente" : "Novo cliente";
+    form.nome.value = editingClient ? editingClient.nome : "";
+    form.whatsapp.value = editingClient ? (editingClient.whatsapp || "") : "";
+    form.valor_hora.value = editingClient ? String(editingClient.valor_hora) : String(settings.valorHora || DEFAULT_RATE);
+    form.desconto_hora.value = editingClient ? String(editingClient.desconto_hora || 0) : "0";
+    renderClientSwatches(editingClient ? editingClient.cor : CLIENT_SWATCHES[clients.length % CLIENT_SWATCHES.length]);
+    refreshClientRatePreview();
+    if (delBtn) delBtn.hidden = !editingClient;
+    if (!box.open) box.showModal();
+    form.nome.focus();
+  }
+
+  function confirmAction({ title, msg, warn = "", okLabel = "Sim, apagar" }) {
+    return new Promise((resolve) => {
+      const box = $("confirmDlg");
+      if (!box) {
+        resolve(window.confirm(msg));
+        return;
+      }
+      const titleEl = $("confirmTitle");
+      const msgEl = $("confirmMsg");
+      const warnEl = $("confirmWarn");
+      const okBtn = $("confirmOkBtn");
+      if (titleEl) titleEl.textContent = title || "Tem certeza que deseja apagar?";
+      if (msgEl) msgEl.textContent = msg || "";
+      if (warnEl) {
+        warnEl.hidden = !warn;
+        warnEl.textContent = warn || "";
+      }
+      if (okBtn) okBtn.textContent = okLabel;
+      const onClose = () => {
+        const confirmed = box.returnValue === "confirm";
+        box.returnValue = "";
+        box.removeEventListener("close", onClose);
+        resolve(confirmed);
+      };
+      box.addEventListener("close", onClose);
+      box.showModal();
+    });
+  }
+
+  const clientSearchEl = $("clientSearch");
+  if (clientSearchEl) clientSearchEl.addEventListener("input", () => renderClients());
+
+  const btnNovoCliente = $("btnNovoCliente");
+  if (btnNovoCliente) btnNovoCliente.addEventListener("click", () => openClientDialog(null));
+
+  const clientsListEl = $("clientsList");
+  if (clientsListEl) {
+    clientsListEl.addEventListener("click", (e) => {
+      const card = e.target.closest("[data-client-id]");
+      if (!card) return;
+      const found = clients.find((c) => c.id === card.dataset.clientId);
+      if (found) openClientDialog(found);
+    });
+  }
+
+  const clientColorSwatches = $("clientColorSwatches");
+  if (clientColorSwatches) {
+    clientColorSwatches.addEventListener("click", (e) => {
+      const sw = e.target.closest("[data-swatch]");
+      if (!sw) return;
+      renderClientSwatches(sw.dataset.swatch);
+    });
+  }
+
+  const clientForm = $("clientForm");
+  if (clientForm) {
+    clientForm.valor_hora.addEventListener("input", refreshClientRatePreview);
+    clientForm.desconto_hora.addEventListener("input", refreshClientRatePreview);
+    clientForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = $("clientErr");
+      const nome = String(clientForm.nome.value || "").trim();
+      const whatsapp = String(clientForm.whatsapp.value || "").trim();
+      const cor = String(clientForm.cor.value || "#10b981").trim() || "#10b981";
+      const valor_hora = Math.max(0, round2(Number(String(clientForm.valor_hora.value).replace(",", ".")) || 0));
+      const desconto_hora = Math.max(0, round2(Number(String(clientForm.desconto_hora.value).replace(",", ".")) || 0));
+      if (nome.length < 2) {
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = "Digite o nome do cliente.";
+        }
+        return;
+      }
+      if (desconto_hora > valor_hora) {
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = "O desconto por hora não pode ser maior que o valor da hora.";
+        }
+        return;
+      }
+      try {
+        if (errEl) errEl.hidden = true;
+        const isUpdate = !!editingClient;
+        const payload = isUpdate
+          ? { ...editingClient, nome, whatsapp, cor, valor_hora, desconto_hora }
+          : { nome, whatsapp, cor, valor_hora, desconto_hora, ativo: true };
+        const saved = await clientsStore.save(payload, isUpdate);
+        const box = $("clientDlg");
+        if (box && box.open) box.close();
+        const cb = onClientSavedCallback;
+        onClientSavedCallback = null;
+        editingClient = null;
+        render();
+        if (cb) cb(saved);
+      } catch (err) {
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = err.message || "Erro ao salvar cliente.";
+        }
+      }
+    });
+  }
+
+  const clientCloseBtn = $("clientCloseBtn");
+  if (clientCloseBtn) {
+    clientCloseBtn.addEventListener("click", () => {
+      const box = $("clientDlg");
+      if (box && box.open) box.close();
+      editingClient = null;
+      onClientSavedCallback = null;
+    });
+  }
+
+  const clientDeleteBtn = $("clientDeleteBtn");
+  if (clientDeleteBtn) {
+    clientDeleteBtn.addEventListener("click", async () => {
+      if (!editingClient) return;
+      const target = editingClient;
+      const todayIso = isoDate(startOfDay(now()));
+      const allAppts = await store.all();
+      const futureJobs = active(allAppts).filter(
+        (x) => clientKey(x.cliente) === clientKey(target.nome) && x.data >= todayIso
+      );
+      const warn = futureJobs.length
+        ? `Atenção: "${target.nome}" ainda tem ${futureJobs.length} ${futureJobs.length === 1 ? "agendamento futuro" : "agendamentos futuros"} na agenda! Apagar o cadastro não apaga os horários, mas o cliente sai da lista.`
+        : "";
+      const confirmed = await confirmAction({
+        title: "Tem certeza que deseja apagar?",
+        msg: `Deseja apagar "${target.nome}" da sua lista de clientes?`,
+        warn,
+        okLabel: "Sim, apagar",
+      });
+      if (!confirmed) return;
+      try {
+        await clientsStore.remove(target.id);
+        const box = $("clientDlg");
+        if (box && box.open) box.close();
+        editingClient = null;
+        render();
+      } catch (err) {
+        const errEl = $("clientErr");
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = err.message || "Não foi possível excluir o cliente.";
+        }
+      }
+    });
+  }
+
   const addForm = $("addForm");
   if (addForm) {
     addForm.inicio.addEventListener("change", () => {
@@ -2685,6 +3279,12 @@
     addForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
+        if (addState.step === "cliente") {
+          if (!addState.cliente) return;
+          addState.step = addState.presetStart != null && addState.days.size > 0 ? "horario" : "dias";
+          paintAdd();
+          return;
+        }
         if (addState.step === "dias") {
           if (!addState.days.size) return;
           addState.step = "horario";
@@ -2753,11 +3353,21 @@
       render();
     };
   });
-  document.querySelectorAll(".dlg").forEach(d => {
-    d.addEventListener("click", e => {
-      if (e.target === d) d.close();
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const outside = (e, dialog) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    document.querySelectorAll('dialog[closedby="any"]').forEach((dialog) => {
+      let pressedOutside = false;
+      dialog.addEventListener("pointerdown", (e) => {
+        pressedOutside = outside(e, dialog);
+      });
+      dialog.addEventListener("pointerup", (e) => {
+        if (pressedOutside && outside(e, dialog)) dialog.close();
+      });
     });
-  });
+  }
 
   document.querySelectorAll(".tab").forEach((b) => {
     b.onclick = () => {
@@ -2766,8 +3376,10 @@
       const layout = document.querySelector(".layout");
       layout.classList.toggle("is-comandos", panel === "comandos");
       layout.classList.toggle("is-agenda", panel === "agenda");
+      layout.classList.toggle("is-clientes", panel === "clientes");
       layout.classList.toggle("is-dashboard", panel === "dashboard");
       if (panel === "dashboard") renderDashFromStore();
+      if (panel === "clientes") renderClients();
     };
   });
 
@@ -3033,7 +3645,7 @@
   store.open().then(async (d) => {
     db = d;
     render();
-    const cloudOk = await store.pullCloud();
+    const [cloudOk] = await Promise.all([store.pullCloud(), clientsStore.pull()]);
     if (!cloudOk) {
       await pullFile();
     }
@@ -3041,9 +3653,13 @@
   }).catch((err) => say("bad", "Banco local não abriu: " + err.message));
 
   window.addEventListener("focus", async () => {
-    if (await store.pullCloud()) render();
+    const [a, c] = await Promise.all([store.pullCloud(), clientsStore.pull()]);
+    if (a || c) render();
   });
   document.addEventListener("visibilitychange", async () => {
-    if (!document.hidden && (await store.pullCloud())) render();
+    if (!document.hidden) {
+      const [a, c] = await Promise.all([store.pullCloud(), clientsStore.pull()]);
+      if (a || c) render();
+    }
   });
 })();
