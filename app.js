@@ -394,9 +394,19 @@
         r.onerror = () => reject(r.error);
       });
     },
-    async put(item) {
+    async put(item, opts = {}) {
       if (String(item.id || "").startsWith("a1b2c3d4")) {
         await this.del(item.id);
+        return item;
+      }
+      if (opts && opts.strict) {
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/agendamentos`, {
+          method: "POST",
+          headers: { ...SUPABASE_HEADERS, "Prefer": "resolution=merge-duplicates" },
+          body: JSON.stringify(item),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await this.putLocal(item);
         return item;
       }
       await this.putLocal(item);
@@ -1264,7 +1274,7 @@
     }
   }
 
-  async function doBook(parsed) {
+  async function doBook(parsed, opts = {}) {
     if (parsed.missing.includes("cliente")) {
       pending = { kind: "need", field: "cliente", parsed };
       return say("ok", askMissing(parsed));
@@ -1289,7 +1299,7 @@
     if (!ok.length && !already.length) {
       return say("bad", "Não marquei nada.<br>" + blocked.map((b) => b.reason).join("<br>"));
     }
-    if (ok.length) await saveSlots(ok, parsed, serieId);
+    if (ok.length) await saveSlots(ok, parsed, serieId, opts);
     if (parsed.slots[0]) {
       cursor = parsed.slots[0].date;
       view = parsed.slots.length > 1 ? "semana" : view;
@@ -1344,7 +1354,7 @@
     return { blocked, already, ok };
   }
 
-  async function saveSlots(slots, parsed, serieId) {
+  async function saveSlots(slots, parsed, serieId, opts = {}) {
     const nowIso = new Date().toISOString();
     const matched = parsed.clientObj || findClientByName(parsed.cliente);
     const clienteNome = matched ? matched.nome : parsed.cliente;
@@ -1367,7 +1377,7 @@
         status: "ativo",
         createdAt: nowIso,
         updatedAt: nowIso,
-      });
+      }, opts);
     }
     cursor = slots[0].date;
     render();
@@ -3297,10 +3307,37 @@
           await refreshAddHint();
           return;
         }
-        closeAdd();
-        await doBook(parsed);
+        const nextBtn = $("addNext");
+        const errEl = $("addErr");
+        if (errEl) errEl.hidden = true;
+        if (nextBtn) {
+          nextBtn.disabled = true;
+          nextBtn.textContent = "Salvando...";
+        }
+        try {
+          await doBook(parsed, { strict: true });
+          closeAdd();
+        } catch (saveErr) {
+          if (errEl) {
+            errEl.hidden = false;
+            errEl.textContent = "Não salvou, tente de novo.";
+          }
+          if (nextBtn) {
+            nextBtn.disabled = false;
+            nextBtn.textContent = "Marcar";
+          }
+        }
       } catch (err) {
-        say("bad", "Não consegui marcar: " + esc(err.message));
+        const errEl = $("addErr");
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = "Não salvou, tente de novo.";
+        }
+        const nextBtn = $("addNext");
+        if (nextBtn) {
+          nextBtn.disabled = false;
+          nextBtn.textContent = "Marcar";
+        }
       }
     });
   }

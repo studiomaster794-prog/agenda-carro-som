@@ -1,4 +1,4 @@
-const CACHE = "agenda-carro-som-v23";
+const CACHE = "agenda-carro-som-v24";
 const ARQUIVOS = [
   "./",
   "./index.html",
